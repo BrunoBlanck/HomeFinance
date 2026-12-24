@@ -179,8 +179,8 @@ func TestOperacoesPendentesSaoExatamenteAsDeclaradas(t *testing.T) {
 
 	// Os números da entrega, escritos para que somar uma rota à spec sem
 	// somá-la à tabela (ou o contrário) exija passar por aqui.
-	assert.Len(t, naSpec, 46, "a API tem 46 operações declaradas (43 + as 3 do menu IA)")
-	assert.Len(t, naTabela, 46, "a tabela de rotas tem 46 handlers (43 + as 3 do menu IA, completas na E9b)")
+	assert.Len(t, naSpec, 49, "a API tem 49 operações declaradas (46 + as 3 do cartão, spec 0011)")
+	assert.Len(t, naTabela, 49, "a tabela de rotas tem 49 handlers (46 + as 3 do cartão, spec 0011)")
 	assert.Empty(t, operacoesComHandlerPendente, "nenhuma operação pendente depois da E9b")
 }
 

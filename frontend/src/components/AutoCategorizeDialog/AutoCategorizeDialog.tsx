@@ -1,23 +1,32 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import type { AutoCategorizeResult, AutoCategorizeUnmatchedReason } from '@/api/types'
+import type {
+  AutoCategorizeRequest,
+  AutoCategorizeResult,
+  AutoCategorizeUnmatchedReason,
+} from '@/api/types'
 import { Alert } from '@/components/Alert/Alert'
 import { Button } from '@/components/Button/Button'
 import { type Column, DataTable, type RowGroup } from '@/components/DataTable/DataTable'
 import { Dialog } from '@/components/Dialog/Dialog'
 import { EmptyState } from '@/components/EmptyState/EmptyState'
 import { useToast } from '@/components/Toast/Toast'
+import { type AlvoDoLancamento, PALAVRAS_DO_ALVO } from '@/lib/alvo'
 import { messageForError } from '@/lib/errors'
 import { citarPalavra } from '@/lib/keywords'
 import { mesPorExtensoCapitalizado, nomeDoMes } from '@/lib/month'
-import { autoCategorize } from '../api/transactions'
 import styles from './AutoCategorizeDialog.module.css'
 
 type Props = {
   open: boolean
   /** `AAAA-MM` — o mês da tela, que é o mês de competência do pedido. */
   mes: string
+  /** O lado que a tela mostra: escolhe as palavras. */
+  alvo: AlvoDoLancamento
+  /** A rota de categorização DESTE lado. Entra por prop porque cada lado tem a
+   *  sua e um componente base não conhece feature. */
+  autoCategorizar: (pedido: AutoCategorizeRequest) => Promise<AutoCategorizeResult>
   onClose: () => void
 }
 
@@ -35,7 +44,8 @@ const PALAVRA_DO_MOTIVO: Record<AutoCategorizeUnmatchedReason, string> = {
 const DESCRICAO_DOS_SEM_CATEGORIA =
   'Abaixo de 80% de semelhança o app não arrisca; num empate entre duas categorias, também não. Uma palavra-chave mais específica resolve os dois casos.'
 
-/** Diálogo "Categorizar automaticamente" (spec 0005 §4.3).
+/** Diálogo "Categorizar automaticamente" (spec 0005 §4.3), dos dois lados: a
+ *  movimentação e o cartão (spec 0011).
  *
  *  Abre já pedindo a **prévia** (`dryRun: true`) e só grava quando a pessoa
  *  confirma (`dryRun: false`). O servidor recalcula na confirmação em vez de
@@ -46,19 +56,20 @@ const DESCRICAO_DOS_SEM_CATEGORIA =
  *  A prévia é uma `useMutation`, não uma `useQuery`, de propósito: cada chamada
  *  gasta cota do rate limit da casa, e uma query refazendo o pedido no foco da
  *  janela queimaria a cota sem ninguém pedir. */
-export function AutoCategorizeDialog({ open, mes, onClose }: Props) {
+export function AutoCategorizeDialog({ open, mes, alvo, autoCategorizar, onClose }: Props) {
+  const palavras = PALAVRAS_DO_ALVO[alvo]
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const toast = useToast()
 
   const previa = useMutation({
-    mutationFn: () => autoCategorize({ month: mes, dryRun: true }),
+    mutationFn: () => autoCategorizar({ month: mes, dryRun: true }),
   })
 
   const confirmar = useMutation({
-    mutationFn: () => autoCategorize({ month: mes, dryRun: false }),
+    mutationFn: () => autoCategorizar({ month: mes, dryRun: false }),
     onSuccess: async (resultado) => {
-      toast.sucesso(fraseDoToast(resultado.categorized))
+      toast.sucesso(palavras.toastDoDialogo(resultado.categorized))
       onClose()
       await queryClient.invalidateQueries({ queryKey: ['transactions'] })
     },
@@ -105,7 +116,7 @@ export function AutoCategorizeDialog({ open, mes, onClose }: Props) {
       open={open}
       onClose={onClose}
       title="Categorizar automaticamente"
-      description={`${mesPorExtensoCapitalizado(mes)} · aplica as palavras-chave das categorias aos lançamentos sem categoria. O que já tem categoria não muda.`}
+      description={palavras.descricaoDoDialogo(mesPorExtensoCapitalizado(mes))}
       footer={
         <div className={styles.rodape}>
           <Button variant="quiet" onClick={onClose}>
@@ -121,7 +132,7 @@ export function AutoCategorizeDialog({ open, mes, onClose }: Props) {
               if (podeConfirmar) confirmar.mutate()
             }}
           >
-            {rotuloDoConfirmar(resultado)}
+            {rotuloDoConfirmar(resultado, alvo)}
           </Button>
         </div>
       }
@@ -157,7 +168,7 @@ export function AutoCategorizeDialog({ open, mes, onClose }: Props) {
             {messageForError(previa.error)}
           </Alert>
         ) : resultado ? (
-          <Previa resultado={resultado} onIrParaCategorias={irParaCategorias} />
+          <Previa resultado={resultado} alvo={alvo} onIrParaCategorias={irParaCategorias} />
         ) : null}
       </div>
     </Dialog>
@@ -168,11 +179,14 @@ export function AutoCategorizeDialog({ open, mes, onClose }: Props) {
 
 function Previa({
   resultado,
+  alvo,
   onIrParaCategorias,
 }: {
   resultado: AutoCategorizeResult
+  alvo: AlvoDoLancamento
   onIrParaCategorias: () => void
 }) {
+  const palavras = PALAVRAS_DO_ALVO[alvo]
   const total = resultado.categorized + resultado.unmatched
   const grupoDosSemCategoria = montarGrupoDosSemCategoria(resultado)
 
@@ -180,8 +194,8 @@ function Previa({
     return (
       <>
         <EmptyState
-          title="Nenhum lançamento receberia categoria."
-          description={descricaoDoVazio(resultado.unmatched)}
+          title={palavras.tituloDoVazio}
+          description={palavras.descricaoDoVazio(resultado.unmatched)}
           action={
             <Button variant="secondary" onClick={onIrParaCategorias}>
               Ir para categorias
@@ -192,14 +206,10 @@ function Previa({
             motivos só interessa a quem quer entender por que nada casou. */}
         {grupoDosSemCategoria ? (
           <details className={styles.detalhes}>
-            <summary className={styles.sumario}>
-              {resultado.unmatched === 1
-                ? 'Ver o lançamento e o motivo'
-                : `Ver os ${resultado.unmatched} lançamentos e o motivo`}
-            </summary>
+            <summary className={styles.sumario}>{palavras.verOMotivo(resultado.unmatched)}</summary>
             <div className={styles.tabela}>
               <DataTable
-                caption="Lançamentos que continuam sem categoria e o motivo"
+                caption={palavras.captionSemCategoria}
                 columns={COLUNAS}
                 groups={[grupoDosSemCategoria]}
                 rowKey={(linha) => linha.id}
@@ -339,22 +349,11 @@ function comCorte(linhas: LinhaDaPrevia[], contagem: number): LinhaDaPrevia[] {
 
 // ----------------------------------------------------------------- copy
 
-function rotuloDoConfirmar(resultado: AutoCategorizeResult | undefined): string {
+function rotuloDoConfirmar(
+  resultado: AutoCategorizeResult | undefined,
+  alvo: AlvoDoLancamento,
+): string {
   if (!resultado) return 'Categorizar'
   if (resultado.categorized === 0) return 'Nada a categorizar'
-  if (resultado.categorized === 1) return 'Categorizar 1 lançamento'
-  return `Categorizar ${resultado.categorized} lançamentos`
-}
-
-function descricaoDoVazio(semCategoria: number): string {
-  if (semCategoria === 0) return 'Todos os lançamentos deste mês já têm categoria.'
-  const destes = semCategoria === 1 ? 'deste lançamento' : `destes ${semCategoria} lançamentos`
-  return `As palavras-chave cadastradas não batem com as descrições ${destes}. Cadastre nas categorias o nome do estabelecimento como ele aparece no extrato.`
-}
-
-/** O número é o que o SERVIDOR devolveu — nunca o da prévia. */
-export function fraseDoToast(categorizados: number): string {
-  if (categorizados === 0) return 'Nada foi categorizado — os lançamentos já tinham categoria.'
-  if (categorizados === 1) return '1 lançamento categorizado.'
-  return `${categorizados} lançamentos categorizados.`
+  return PALAVRAS_DO_ALVO[alvo].rotuloDeCategorizar(resultado.categorized)
 }

@@ -3,6 +3,7 @@ package aiimport_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ import (
 // impacto. A matriz das regras em si está em validate_test.go.
 
 // casaComum monta: Alimentação > Mercado [zaffari] · Transporte (grupo sem
-// filha) [uber] · Conta Corrente [nubank] · Cartão.
+// filha) [uber] · Conta Corrente [nubank] · Cartão (credit_card).
 type casaComum struct {
 	alimentacao, mercado, transporte category.View
 	corrente, cartao                 string
@@ -36,7 +37,7 @@ func (a *ambiente) casaComum(t *testing.T) casaComum {
 	c.mercado = a.folha(t, a.casa.ID, c.alimentacao.ID, "Mercado", "zaffari")
 	c.transporte = a.grupo(t, a.casa.ID, "Transporte", category.KindExpense, "uber")
 	c.corrente = a.conta(t, a.casa.ID, "Conta Corrente", "nubank")
-	c.cartao = a.conta(t, a.casa.ID, "Cartão")
+	c.cartao = a.contaDoTipo(t, a.casa.ID, "Cartão", account.KindCreditCard)
 	a.auditoria.zerar()
 	return c
 }
@@ -113,6 +114,47 @@ func TestCriterio13KeywordTakenCitaADonaEAsDemaisEntram(t *testing.T) {
 	assert.Equal(t, []aiimport.RejectedKeyword{{Keyword: "zaffari", Reason: aiimport.RejectKeywordTaken, OwnerID: c.mercado.ID}}, r.Items[0].Rejected)
 	assert.Equal(t, []string{"uber", "99 taxi"}, a.palavrasDe(t, a.casa.ID, c.transporte.ID))
 	assert.Equal(t, []string{"zaffari"}, a.palavrasDe(t, a.casa.ID, c.mercado.ID), "a dona não muda")
+}
+
+// Spec 0011: o cartão saiu do prompt e da medição, mas NÃO do conjunto de
+// palavras de conta. Palavra que já é de um cartão, proposta para uma conta, é
+// keyword_taken com o cartão como dona, na prévia e no confirm — inclusive com
+// o cartão arquivado. Se o índice deixasse de ler cartões, a recusa viraria uma
+// colisão no banco e o import inteiro responderia 409.
+func TestPalavraDeCartaoPropostaParaContaEhKeywordTaken(t *testing.T) {
+	t.Parallel()
+
+	for _, arquivado := range []bool{false, true} {
+		t.Run(fmt.Sprintf("arquivado=%t", arquivado), func(t *testing.T) {
+			t.Parallel()
+			a := novoAmbiente(t)
+			c := a.casaComum(t)
+			cartao := a.contaDoTipo(t, a.casa.ID, "Cartão Roxo", account.KindCreditCard, "roxinho")
+			if arquivado {
+				_, err := a.contaSvc.Archive(t.Context(), a.atorConta(), cartao)
+				require.NoError(t, err)
+			}
+
+			in := input(aiimport.Payload{AccountKeywords: []aiimport.AccountKeywordEntry{
+				deConta(c.corrente, "Conta Corrente", "roxinho", "conta salario"),
+			}})
+			recusada := []aiimport.RejectedKeyword{{Keyword: "roxinho", Reason: aiimport.RejectKeywordTaken, OwnerID: cartao}}
+
+			previa, err := a.svc.Preview(t.Context(), a.ator(), in)
+			require.NoError(t, err)
+			require.Len(t, previa.Items, 1)
+			assert.Equal(t, recusada, previa.Items[0].Rejected)
+
+			r, err := a.svc.Confirm(t.Context(), a.ator(), in)
+			require.NoError(t, err)
+			require.Len(t, r.Items, 1)
+			assert.Equal(t, recusada, r.Items[0].Rejected)
+			assert.Equal(t, []string{"conta salario"}, r.Items[0].Added, "a recusa é da palavra, não do item")
+
+			assert.Equal(t, []string{"nubank", "conta salario"}, a.palavrasDeConta(t, a.casa.ID, c.corrente))
+			assert.Equal(t, []string{"roxinho"}, a.palavrasDeConta(t, a.casa.ID, cartao), "a dona não muda")
+		})
+	}
 }
 
 // Critério 14: mesma palavra em duas categorias do JSON — as duas recusadas,
@@ -603,6 +645,65 @@ func TestCriterios34a36ImpactoMedido(t *testing.T) {
 		assert.Nil(t, item.Impact, "impact não aparece no confirm")
 	}
 	assert.Equal(t, 9, confirm.Totals.PeriodTransactions, "o denominador vem nas duas rotas")
+}
+
+// Spec 0011: a prévia não mede o alcance sobre linhas de cartão, nem as conta
+// no denominador — e o que há na outra casa, na conta ou no cartão, não entra.
+//
+// As descrições são IDÊNTICAS nos quatro lugares: se um escopo caísse, o
+// defeito apareceria como contagem inflada.
+func TestImpactoNaoMedeLinhasDeCartaoNemDeOutraCasa(t *testing.T) {
+	t.Parallel()
+	a := novoAmbiente(t)
+	c := a.casaComum(t)
+	cartaoAntigo := a.contaDoTipo(t, a.casa.ID, "Cartão antigo", account.KindCreditCard)
+	correnteAlheia := a.conta(t, a.alheia.ID, "Conta alheia")
+	cartaoAlheio := a.contaDoTipo(t, a.alheia.ID, "Cartão alheio", account.KindCreditCard)
+
+	const desc = "Pagamento boleto"
+	for _, l := range []struct {
+		casa, conta, kind string
+		n                 int
+	}{
+		{a.casa.ID, c.corrente, transaction.KindExpense, 2},
+		{a.casa.ID, c.cartao, transaction.KindExpense, 3},
+		{a.casa.ID, c.cartao, transaction.KindIncome, 4},
+		{a.casa.ID, cartaoAntigo, transaction.KindExpense, 5},
+		{a.alheia.ID, correnteAlheia, transaction.KindExpense, 6},
+		{a.alheia.ID, cartaoAlheio, transaction.KindExpense, 7},
+	} {
+		for range l.n {
+			a.lancar(t, l.casa, l.kind, l.conta, desc, "2026-08")
+		}
+	}
+	// Arquivar o cartão não o traz para a movimentação.
+	_, err := a.contaSvc.Archive(t.Context(), a.atorConta(), cartaoAntigo)
+	require.NoError(t, err)
+
+	medir := func(ator aiimport.Actor, conta, nome string) aiimport.Report {
+		r, err := a.svc.Preview(t.Context(), ator, input(aiimport.Payload{
+			AccountKeywords: []aiimport.AccountKeywordEntry{deConta(conta, nome, "boleto")},
+		}))
+		require.NoError(t, err)
+		require.Len(t, r.Items, 1)
+		require.NotNil(t, r.Items[0].Impact)
+		return r
+	}
+
+	minha := medir(a.ator(), c.corrente, "Conta Corrente")
+	assert.Equal(t, 2, minha.Totals.PeriodTransactions, "só as 2 da conta corrente")
+	assert.Equal(t, 2, minha.Items[0].Impact.TransferCandidates)
+	assert.Equal(t, []aiimport.KeywordImpact{{Keyword: "boleto", TransferCandidates: 2}}, minha.Items[0].Impact.ByKeyword)
+
+	alheia := medir(aiimport.Actor{HouseholdID: a.alheia.ID, UserID: a.usuario}, correnteAlheia, "Conta alheia")
+	assert.Equal(t, 6, alheia.Totals.PeriodTransactions, "e a outra casa só vê as 6 dela")
+	assert.Equal(t, 6, alheia.Items[0].Impact.TransferCandidates)
+
+	confirm, err := a.svc.Confirm(t.Context(), a.ator(), input(aiimport.Payload{
+		AccountKeywords: []aiimport.AccountKeywordEntry{deConta(c.corrente, "Conta Corrente", "boleto")},
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, 2, confirm.Totals.PeriodTransactions, "o denominador é o mesmo no confirm")
 }
 
 // contarDireto é a contagem de referência do critério 34: o matcher rodado

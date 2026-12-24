@@ -8,9 +8,9 @@ import type {
   TransactionKindGroup,
   TransactionList,
   TransactionSummary,
-  UpdateTransactionCategoryInput,
 } from '@/api/types'
 import type { TipoDeLancamento } from '@/app/search'
+import { PREFIXO_DA_LISTA } from '@/lib/transactions'
 
 /** Chamadas de lançamento. Nenhum tipo de payload é escrito aqui: todos derivam
  *  do contrato OpenAPI (ADR-015). */
@@ -46,7 +46,7 @@ export type FiltroDeLancamentos = {
  *  de um jeito específico e silencioso: mandar `kindGroup=despesas` faria o
  *  servidor **ignorar** o parâmetro desconhecido e devolver a janela inteira,
  *  enquanto o seletor da tela continuaria afirmando "Despesas". Nada estoura —
- *  a tela só mente. Daí o teste sobre as cinco opções.
+ *  a tela só mente. Daí o teste sobre as seis opções.
  *
  *  `switch` exaustivo sem `default`: uma opção nova em `TipoDeLancamento` vira
  *  erro de compilação aqui, não uma requisição sem filtro. */
@@ -57,6 +57,8 @@ export function grupoDeTipo(tipo: TipoDeLancamento | undefined): TransactionKind
       return 'income'
     case 'despesas':
       return 'expense'
+    case 'pagamentos-de-fatura':
+      return 'card_payment'
     case 'transferencias':
       return 'transfer'
     case 'investimentos':
@@ -78,7 +80,7 @@ export const POR_PAGINA = 50
  *  outro recorte pularia o começo da lista nova. */
 export const transactionsQueryKey = (filtro: FiltroDeLancamentos) =>
   [
-    'transactions',
+    ...PREFIXO_DA_LISTA.lancamento,
     {
       mes: filtro.mes,
       contaId: filtro.contaId ?? null,
@@ -120,33 +122,13 @@ export function transactionsInfiniteQueryOptions(filtro: FiltroDeLancamentos) {
   })
 }
 
-/** Exclusão lógica. Em transferência o backend apaga o **par inteiro**
- *  (ADR-016) — a tela precisa ter dito isso em texto antes de chamar. */
-export function deleteTransaction(id: string) {
-  return apiRequest<void>(`/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' })
-}
-
-/** Categoriza UM lançamento (spec 0005 §11) — o atalho da célula
- *  "Sem categoria" em `/lancamentos`.
- *
- *  Devolve o `Transaction` atualizado, e é ele que entra no cache para a
- *  célula mudar no mesmo frame. O servidor recusa perna de transferência
- *  (422 `fields.id`), categoria arquivada ou de natureza trocada (422
- *  `fields.categoryId`) e categoria de outra casa (404, igual ao inexistente). */
-export function updateTransactionCategory(id: string, input: UpdateTransactionCategoryInput) {
-  return apiRequest<Transaction>(`/transactions/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: input,
-  })
-}
-
-/** O sinal do dinheiro e a neutralidade da transferência vivem em `lib/kind.ts`
- *  porque a revisão da importação aplica exatamente as mesmas regras — e uma
+/** O sinal do dinheiro, a neutralidade da transferência e o reconhecimento do
+ *  pagamento de fatura vivem em `lib/kind.ts` porque a revisão da importação aplica exatamente as mesmas regras — e uma
  *  segunda cópia delas acabaria divergindo. Reexportados aqui para a tela desta
  *  feature não precisar conhecer dois módulos. */
-export { ehTransferencia, valorComSinal } from '@/lib/kind'
+export { ehPagamentoDeFatura, ehTransferenciaNeutra, valorComSinal } from '@/lib/kind'
 
-/** Categorização automática do mês (spec 0005 §4.3).
+/** Categorização automática do mês (spec 0005 §4.3), só da movimentação.
  *
  *  `dryRun: true` é a PRÉVIA: devolve quantos receberiam categoria e quais,
  *  sem gravar nada. `dryRun: false` grava — e o servidor **recalcula** em vez

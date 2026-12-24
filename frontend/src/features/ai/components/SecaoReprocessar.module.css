@@ -91,6 +91,14 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* Segunda linha da célula Pares: só existe no mês que tem pagamento. */
+  .pagamentos {
+    display: block;
+    font-size: var(--text-13);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+  }
+
   /* A nota da sobreposição: apoio, abaixo da tabela, só quando cabe. */
   .nota {
     max-inline-size: 72ch;
@@ -295,6 +303,17 @@
     .contaEstreita {
       display: flex;
       flex-basis: 100%;
+    }
+
+    /* "Reprocessar outubro, novembro e dezembro" não cabe em 375px numa linha
+       só: aqui, e só aqui, o rótulo quebra. */
+    .acoes button {
+      max-inline-size: 100%;
+      padding-block: var(--space-1);
+    }
+
+    .acoes button > span {
+      white-space: normal;
     }
   }
 }

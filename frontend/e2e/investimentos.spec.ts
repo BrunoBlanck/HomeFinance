@@ -186,8 +186,8 @@ async function importar(
     pagina.getByRole('heading', { level: 1, name: 'Importar extrato ou fatura' }),
   ).toBeVisible()
 
-  await pagina.getByLabel('Conta de destino').selectOption({ label: CONTA })
-  await pagina.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+  await pagina.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: CONTA })
+  await pagina.getByLabel('Arquivo do extrato').setInputFiles({
     name: `NU_2026-${mes}.csv`,
     mimeType: 'text/csv',
     buffer: extratoCSV(linhas, mes),

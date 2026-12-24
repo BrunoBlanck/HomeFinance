@@ -33,6 +33,9 @@
 //     de lançamento. Da conta saem QUATRO campos — id, nome, tipo, palavras —
 //     e o teste é de VARREDURA NEGATIVA sobre o texto, não inspeção visual;
 //   - conta e categoria ARQUIVADAS não são nomeadas em lugar nenhum do texto;
+//   - o CARTÃO fica de fora (spec 0011): nem a conta `credit_card`, nem as
+//     palavras-chave dela, nem as linhas dela entram no texto ou em `stats`. O
+//     pagamento de fatura aparece só como a saída da conta que pagou;
 //   - `kindGroup` é derivado com transaction.MarcadaComoInvestimento —
 //     IMPORTADO, nunca reescrito (ADR-031f). Uma segunda cópia do predicado
 //     divergiria da do painel e da listagem, e o mesmo lançamento apareceria
@@ -114,8 +117,10 @@ var (
 // não há nada que devolva uma linha individual. O prompt não tem como citar um
 // lançamento porque não tem como obter um.
 type Ledger interface {
-	// GroupByDescription agrega os lançamentos VIVOS da casa, na janela de
-	// competência, por (descrição normalizada, kind, conta, categoria).
+	// GroupByDescription agrega os lançamentos VIVOS da MOVIMENTAÇÃO da casa,
+	// na janela de competência, por (descrição normalizada, kind, conta,
+	// categoria). Linha de conta de cartão nunca vem: o corte é fixo no SQL
+	// (spec 0011 §3).
 	//
 	// A semântica é TUDO OU NADA acima de `limit`:
 	// transaction.ErrTooManyDescriptionGroups, nunca uma resposta parcial.
@@ -153,7 +158,8 @@ type Accounts interface {
 	// includeArchived = false — e a assimetria com Categories é deliberada: a
 	// conta entra no prompt só para ser NOMEADA (seção 6 e a coluna "contas"),
 	// e nenhuma regra do texto depende do tipo de uma conta arquivada. Pedir
-	// as arquivadas só criaria a chance de nomear uma.
+	// as arquivadas só criaria a chance de nomear uma. Os cartões vêm na lista
+	// e são descartados no serviço.
 	List(ctx context.Context, householdID string, includeArchived bool) ([]account.Account, error)
 
 	// ListKeywords devolve TODAS as palavras-chave de conta da casa, em uma
@@ -188,13 +194,15 @@ type ExportInput struct {
 // dentro do texto.
 type StatsView struct {
 	// Accounts e Categories contam o que foi LISTADO: contas e categorias
-	// ativas, grupos inclusive. Arquivada não entra em nenhuma das duas.
+	// ativas, grupos inclusive. Arquivada não entra em nenhuma das duas, e
+	// cartão não entra em Accounts.
 	Accounts   int `json:"accounts"`
 	Categories int `json:"categories"`
 
 	// Descriptions são as descrições distintas que SOBRARAM no prompt, já
 	// descontado o corte; Transactions são os lançamentos vivos agrupados
-	// NESSAS descrições — as duas contam o texto entregue, não o corpus.
+	// NESSAS descrições — as duas contam o texto entregue, não o corpus, e
+	// nenhuma conta linha de cartão.
 	Descriptions int `json:"descriptions"`
 	Transactions int `json:"transactions"`
 

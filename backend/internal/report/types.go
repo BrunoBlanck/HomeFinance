@@ -1,49 +1,46 @@
 // Package report produz os relatórios do mês — leitura pura (ADR-027).
 //
-// Relatório é CONSUMIDOR de três domínios (lançamento, categoria e conta) e
-// não pertence a nenhum deles: colocá-lo em `transaction` faria aquele
-// serviço conhecer a árvore de categorias e crescer sem fim. Por isso este
-// pacote declara as interfaces que precisa (Ledger, Categories, Accounts) e
-// os repositórios já existentes as satisfazem. Nenhuma escrita, nenhuma
+// Relatório é CONSUMIDOR de dois domínios (lançamento e categoria) e não
+// pertence a nenhum deles: colocá-lo em `transaction` faria aquele serviço
+// conhecer a árvore de categorias e crescer sem fim. Por isso este pacote
+// declara as interfaces que precisa (Ledger e Categories) e os repositórios já
+// existentes as satisfazem. Nenhuma escrita, nenhuma
 // auditoria, nenhum UnitOfWork.
 //
 // Regras que o pacote sustenta:
 //   - toda consulta é escopada pelo household_id do TOKEN (docs/SEGURANCA.md
-//     §2); o id de uma categoria ou de uma conta de outra casa nunca é sequer
-//     consultado;
+//     §2); o id de uma categoria de outra casa nunca é sequer consultado;
 //   - dinheiro é int64 em centavos (ADR-003) e o percentual trafega como
 //     inteiro em pontos-base, apurado AQUI (ADR-027c) — o cliente formata,
 //     nunca calcula;
-//   - o "mês" é COMPETÊNCIA (ADR-023c) e transferência nunca entra (ADR-016);
-//   - o recorte crédito/débito (ADR-032) é resolvido em Go sobre a lista de
-//     contas da PRÓPRIA casa: id de conta nunca entra no SQL, e a agregação é
-//     UMA só — `credit` e `debit` são partições das mesmas linhas, de modo que
-//     `total(credit) + total(debit) == total(todas)` por construção.
+//   - o "mês" é COMPETÊNCIA (ADR-023c) e transferência nunca entra (ADR-016),
+//     com uma exceção: o pagamento de fatura, que é despesa da movimentação;
+//   - movimentação e cartão não se misturam (spec 0011). São dois relatórios,
+//     cada um com a sua consulta, e quem separa os lados é o SQL — este pacote
+//     não conhece conta nem recebe parâmetro que escolha o lado.
 package report
 
 import (
 	"context"
 	"errors"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 )
 
 // BasisPointsTotal é o inteiro que representa 100 % (1 bp = 0,01 %).
 const BasisPointsTotal = 10_000
 
-// Valores do recorte `accountGroup` (ADR-032). A allowlist é FECHADA e exata:
-// nada é normalizado — "CREDIT", " credit" e "credit_card" são recusados como
-// vieram — e o que a resposta ecoa é a CONSTANTE, nunca a string recebida.
-//
-// `credit` são as contas de tipo account.KindCreditCard, arquivadas
-// incluídas (arquivar não apaga o passado); `debit` é o COMPLEMENTO — toda
-// conta que não é cartão —, e não uma segunda lista de tipos: assim as duas
-// partições cobrem exatamente o conjunto inteiro, sem conta que caia fora das
-// duas nem que caia nas duas.
+// O que um item de nível 1 é (schema CategoryReportBucket). Conjunto FECHADO.
+// Dois deles têm categoryId nulo, e é por isto — nunca pelo nulo — que o cliente
+// os distingue.
 const (
-	AccountGroupCredit = "credit"
-	AccountGroupDebit  = "debit"
+	// BucketCategory é um grupo de categoria da casa.
+	BucketCategory = "category"
+	// BucketUncategorized é "Sem categoria".
+	BucketUncategorized = "uncategorized"
+	// BucketCardPayment é "Pagamento de fatura". Só em ByCategory com `expense`,
+	// no máximo um, e só quando há pagamento no mês.
+	BucketCardPayment = "card_payment"
 )
 
 // Erros de domínio. Nenhum carrega detalhe interno nem dado de outra casa.
@@ -57,20 +54,11 @@ var (
 	// `fields.kind`, conferido ANTES de qualquer consulta.
 	ErrInvalidKind = errors.New("natureza inválida")
 
-	// ErrInvalidAccountGroup — recorte fora da allowlist {credit, debit}
-	// (ADR-032). É 400 em `fields.accountGroup`, conferido depois de `kind` e
-	// ANTES de qualquer consulta. O valor recusado não viaja no erro: ele é
-	// entrada bruta de terceiro, e não entra em resposta nem em log.
-	ErrInvalidAccountGroup = errors.New("grupo de contas inválido")
-
 	// errTooManyRows — a agregação devolveu mais linhas do que a estrutura
-	// permite: `GROUP BY category_id, account_id` não passa de
-	// (category.MaxPerHousehold + 1) × account.MaxPerHousehold linhas, e os
-	// dois tetos são REAIS porque categoria e conta com lançamento não podem
-	// ser excluídas (UsageChecker). Não é entrada do usuário: é banco em
-	// estado inesperado, e a resposta é 500 genérico com a CONTAGEM no log —
-	// nunca os valores.
-	errTooManyRows = errors.New("linhas demais na agregação por categoria e conta")
+	// permite (maxLinhasMovimentacao, maxLinhasCartao). Não é entrada do
+	// usuário: é banco em estado inesperado, e a resposta é 500 genérico com a
+	// CONTAGEM no log — nunca os valores.
+	errTooManyRows = errors.New("linhas demais na agregação por categoria")
 
 	// errTotalOverflow — a soma dos totais não é representável: ou não cabe
 	// em int64, ou uma das parcelas é negativa (centavos e COUNT(*) nunca
@@ -80,19 +68,18 @@ var (
 	errTotalOverflow = errors.New("total do mês fora da faixa representável")
 )
 
-// CategoryAccountTotal é UMA linha da agregação `GROUP BY category_id,
-// account_id` (ADR-032).
-//
-// CategoryID nulo é "sem categoria" — a linha em que category_id IS NULL, que
-// os quatro dialetos agrupam numa só. AccountID NÃO é ponteiro:
-// `transactions.account_id` é NOT NULL, todo lançamento tem conta, então aqui
-// não existe a linha dos nulos que lá vira o balde. É projeção de consulta,
-// não conceito de negócio; o serviço recorta por conta (quando pedido) e
-// dobra na árvore de dois níveis — a mesma categoria vinda em várias linhas
-// (uma por conta) é SOMADA na dobra.
-type CategoryAccountTotal struct {
+// CategoryTotal é UMA linha da agregação `GROUP BY category_id, kind` (spec
+// 0011). É projeção de consulta, não conceito de negócio.
+type CategoryTotal struct {
+	// CategoryID nulo é "sem categoria" — EXCETO quando Flow é
+	// transaction.FlowCardPayment: pagamento de fatura não tem categoria por
+	// desenho e não é pendência. Olhe Flow antes de CategoryID.
 	CategoryID *string
-	AccountID  string
+
+	// Flow é `expense`, `income` ou transaction.FlowCardPayment. É ele, e não
+	// CategoryID, que separa o pagamento de fatura do balde "Sem categoria".
+	Flow string
+
 	TotalCents int64
 	Count      int64
 }
@@ -100,12 +87,20 @@ type CategoryAccountTotal struct {
 // Ledger é o que o relatório precisa do domínio de lançamentos. Interface no
 // consumidor (ADR-027a), satisfeita por gormstore.TransactionRepository.
 type Ledger interface {
-	// SumByCategoryAndAccount soma, por (categoria, conta), os lançamentos
-	// VIVOS da casa no mês de competência com a natureza pedida. Nenhum dos
-	// três filtros pode ser vazio — a implementação recusa, porque
-	// `competence_month = ''` devolve vazio em silêncio. Nenhum id de conta
-	// entra na consulta: o recorte crédito/débito é feito em Go pelo serviço.
-	SumByCategoryAndAccount(ctx context.Context, householdID, competenceMonth, kind string) ([]CategoryAccountTotal, error)
+	// SumByCategory soma, por (categoria, fluxo), os lançamentos VIVOS da
+	// MOVIMENTAÇÃO da casa no mês de competência com a natureza pedida
+	// (`expense` ou `income`; outra é erro). Em `expense` inclui os pagamentos
+	// de fatura, em linha própria. Nenhuma linha de conta de cartão entra.
+	//
+	// Nenhum dos três filtros pode ser vazio — a implementação recusa, porque
+	// `competence_month = ''` devolve vazio em silêncio.
+	SumByCategory(ctx context.Context, householdID, competenceMonth, kind string) ([]CategoryTotal, error)
+
+	// SumCardByCategory soma, por (categoria, fluxo), as compras (`expense`) e
+	// os créditos (`income`) VIVOS das contas de cartão da casa no mês, cartão
+	// arquivado incluído. Transferência nunca aparece. Os dois fluxos vêm da
+	// MESMA consulta.
+	SumCardByCategory(ctx context.Context, householdID, competenceMonth string) ([]CategoryTotal, error)
 }
 
 // Categories é o que o relatório precisa do domínio de categorias. Já
@@ -115,21 +110,6 @@ type Categories interface {
 	// sempre pede includeArchived = true: categoria arquivada continua
 	// contando (PLANOS.md §4.4).
 	List(ctx context.Context, householdID string, includeArchived bool) ([]category.Category, error)
-}
-
-// Accounts é o que o relatório precisa do domínio de contas: o tipo, para
-// saber quais são cartão de crédito (ADR-032). Já satisfeita por
-// gormstore.AccountRepository, como no painel.
-type Accounts interface {
-	// List devolve as contas da casa. O relatório sempre pede
-	// includeArchived = true: o gasto de um cartão ARQUIVADO continua sendo
-	// gasto de cartão daquele mês — arquivar não muda o passado —, e é o
-	// mesmo critério do `creditCardExpenseCents` do painel, com o qual o
-	// recorte `credit` tem de bater.
-	//
-	// A lista só é carregada quando há recorte: sob "todas as contas" o
-	// caminho continua com as duas leituras de sempre.
-	List(ctx context.Context, householdID string, includeArchived bool) ([]account.Account, error)
 }
 
 // Actor é quem pede o relatório. Casa e usuário vêm do token, nunca da
@@ -146,9 +126,13 @@ type ByCategoryInput struct {
 	Month string
 	// Kind é `expense` ou `income`. Vazio vira `expense`.
 	Kind string
-	// AccountGroup é `credit`, `debit` ou vazio (= todas as contas). Ortogonal
-	// a Kind: toda combinação é aceita e calculada (ADR-032).
-	AccountGroup string
+}
+
+// CardByCategoryInput é a entrada de GET /card/reports/by-category, como veio
+// da query.
+type CardByCategoryInput struct {
+	// Month é "YYYY-MM" (competência). Obrigatório.
+	Month string
 }
 
 // --- DTOs de resposta (docs/SEGURANCA.md §4: nunca a entidade direto) -----
@@ -158,22 +142,41 @@ type ByCategoryInput struct {
 type CategoryReportView struct {
 	Month string `json:"month"`
 	Kind  string `json:"kind"`
-	// AccountGroup é o recorte pedido, ecoado — SEMPRE presente no JSON:
-	// `null` é "todas as contas", senão a constante `credit`/`debit` (nunca a
-	// string recebida). O contrato o lista em `required` de propósito: um
-	// campo que falta obrigaria a tela a adivinhar sob que rótulo está o
-	// número.
-	AccountGroup *string `json:"accountGroup"`
-	TotalCents   int64   `json:"totalCents"`
-	Count        int64   `json:"count"`
+	// TotalCents e Count incluem os pagamentos de fatura em `expense` e não
+	// incluem aporte nem resgate.
+	TotalCents int64 `json:"totalCents"`
+	Count      int64 `json:"count"`
 	// Items está sempre inicializado: mês vazio é `[]`, nunca `null`.
 	Items []CategoryReportGroupView `json:"items"`
 }
 
-// CategoryReportGroupView é um grupo (nível 1) ou o balde "Sem categoria"
-// (schema CategoryReportGroup). No balde, CategoryID e Name são nulos,
-// Children é vazio e direct* == total*.
+// CardCategoryReportView é a resposta de GET /card/reports/by-category (schema
+// CardCategoryReport).
+type CardCategoryReportView struct {
+	Month string `json:"month"`
+	// TotalCents e Count são as compras BRUTAS: Credits não abate.
+	TotalCents int64 `json:"totalCents"`
+	Count      int64 `json:"count"`
+	// Items está sempre inicializado: mês vazio é `[]`, nunca `null`.
+	Items []CategoryReportGroupView `json:"items"`
+	// Credits são as linhas `income` do cartão: estornos e "pagamento recebido"
+	// ainda não pareado.
+	Credits CardTotalsView `json:"credits"`
+}
+
+// CardTotalsView é soma e contagem de um conjunto de linhas do cartão (schema
+// CardTotals).
+type CardTotalsView struct {
+	TotalCents int64 `json:"totalCents"`
+	Count      int64 `json:"count"`
+}
+
+// CategoryReportGroupView é um grupo (nível 1) ou um dos dois baldes, "Sem
+// categoria" e "Pagamento de fatura" (schema CategoryReportGroup). Nos baldes,
+// CategoryID e Name são nulos, Children é vazio e direct* == total*. Quem os
+// distingue é Bucket.
 type CategoryReportGroupView struct {
+	Bucket        string  `json:"bucket"`
 	CategoryID    *string `json:"categoryId"`
 	Name          *string `json:"name"`
 	ArchivedAt    *string `json:"archivedAt"`

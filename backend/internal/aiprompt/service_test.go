@@ -37,6 +37,7 @@ const (
 	mes3 = "2026-09"
 
 	contaCorrente = "conta-corrente"
+	contaDigital  = "conta-digital"
 	contaCartao   = "conta-cartao"
 	contaVelha    = "conta-arquivada"
 
@@ -61,7 +62,9 @@ func ptr(s string) *string { return &s }
 
 // lancamento é uma linha crua do razão. O ledgerFake agrega estas linhas
 // EXATAMENTE como o SQL de gormstore.GroupByDescription agrega: por (descrição
-// normalizada, kind, conta, categoria), sobre a casa e a janela pedidas.
+// normalizada, kind, conta, categoria), sobre a casa e a janela pedidas, e sem
+// as linhas do cartão (spec 0011). Que o SQL de verdade as corta é provado em
+// isolamento_cartao_test.go, contra SQLite.
 //
 // O dublê faz a agregação de verdade, e não devolve grupos prontos, porque é
 // só assim que os critérios 5 e 10 da spec 0010 (agrupar por norma; o total do
@@ -104,7 +107,7 @@ func (l *ledgerFake) GroupByDescription(_ context.Context, householdID string,
 		// O repositório filtra por casa e por competência na camada mais
 		// baixa; o dublê faz o mesmo, para que uma falha de escopo apareça
 		// aqui como dado a mais e não como nada.
-		if t.casa != householdID || !slices.Contains(competenceMonths, t.mes) {
+		if t.casa != householdID || t.conta == contaCartao || !slices.Contains(competenceMonths, t.mes) {
 			continue
 		}
 		k := chave{norm: textnorm.Normalize(t.desc), kind: t.kind, conta: t.conta}
@@ -267,8 +270,14 @@ func (a *ambiente) casaComum() {
 			Institution: "banco-inter", OpeningBalanceCents: 123_456,
 		},
 		{
-			ID: contaCartao, HouseholdID: minhaCasa, Name: "Nubank",
-			NameNorm: "nubank", Kind: account.KindCreditCard,
+			ID: contaDigital, HouseholdID: minhaCasa, Name: "Nubank",
+			NameNorm: "nubank", Kind: account.KindChecking,
+			Institution: "nubank",
+		},
+		// Cartão ATIVO, com palavra-chave: nada dele pode ir ao texto.
+		{
+			ID: contaCartao, HouseholdID: minhaCasa, Name: "Roxinho",
+			NameNorm: "roxinho", Kind: account.KindCreditCard,
 			Institution: "nubank", OpeningBalanceCents: 987_654,
 			StatementClosingDay: &fechamento, StatementDueDay: &vencimento,
 		},
@@ -285,8 +294,9 @@ func (a *ambiente) casaComum() {
 		},
 	}
 	a.contas.kws = []account.Keyword{
-		{ID: "k1", HouseholdID: minhaCasa, AccountID: contaCartao, Keyword: "nu pagamentos", Norm: "nu pagamentos", Position: 1},
-		{ID: "k2", HouseholdID: minhaCasa, AccountID: contaCartao, Keyword: "nubank", Norm: "nubank", Position: 0},
+		{ID: "k1", HouseholdID: minhaCasa, AccountID: contaDigital, Keyword: "nu pagamentos", Norm: "nu pagamentos", Position: 1},
+		{ID: "k2", HouseholdID: minhaCasa, AccountID: contaDigital, Keyword: "nubank", Norm: "nubank", Position: 0},
+		{ID: "k4", HouseholdID: minhaCasa, AccountID: contaCartao, Keyword: "palavra do cartao", Norm: "palavra do cartao"},
 		{ID: "k3", HouseholdID: outraCasa, AccountID: "conta-alheia", Keyword: "segredo alheio", Norm: "segredo alheio"},
 	}
 
@@ -452,7 +462,7 @@ func TestDescricoesEquivalentesViramUmaLinhaComOsTotaisSomados(t *testing.T) {
 	a.casaComum()
 	a.ledger.linhas = []lancamento{
 		{casa: minhaCasa, mes: mes1, desc: "MERCADO DO SEU JOSÉ", kind: transaction.KindExpense, conta: contaCorrente, categoria: ptr(catMercado), cents: 10_000},
-		{casa: minhaCasa, mes: mes2, desc: "mercado do seu jose", kind: transaction.KindExpense, conta: contaCartao, categoria: ptr(catMercado), cents: 2_550},
+		{casa: minhaCasa, mes: mes2, desc: "mercado do seu jose", kind: transaction.KindExpense, conta: contaDigital, categoria: ptr(catMercado), cents: 2_550},
 		{casa: minhaCasa, mes: mes3, desc: "Mercado do Seu José", kind: transaction.KindExpense, conta: contaCorrente, cents: 1_45},
 	}
 
@@ -478,7 +488,7 @@ func TestColunaDeCategoria(t *testing.T) {
 	a.casaComum()
 	a.ledger.linhas = []lancamento{
 		{casa: minhaCasa, mes: mes1, desc: "Zaffari", kind: transaction.KindExpense, conta: contaCorrente, categoria: ptr(catMercado), cents: 100},
-		{casa: minhaCasa, mes: mes1, desc: "Zaffari", kind: transaction.KindExpense, conta: contaCartao, categoria: ptr(catMercado), cents: 100},
+		{casa: minhaCasa, mes: mes1, desc: "Zaffari", kind: transaction.KindExpense, conta: contaDigital, categoria: ptr(catMercado), cents: 100},
 		{casa: minhaCasa, mes: mes1, desc: "Posto Shell", kind: transaction.KindExpense, conta: contaCorrente, cents: 100},
 	}
 
@@ -499,8 +509,8 @@ func TestTipoDaLinhaSaiDoPredicadoDeInvestimento(t *testing.T) {
 		{casa: minhaCasa, mes: mes1, desc: "Aporte Tesouro", kind: transaction.KindExpense, conta: contaCorrente, categoria: ptr(catAportes), cents: 50_000},
 		{casa: minhaCasa, mes: mes1, desc: "Salario", kind: transaction.KindIncome, conta: contaCorrente, cents: 500_000},
 		{casa: minhaCasa, mes: mes1, desc: "Padaria", kind: transaction.KindExpense, conta: contaCorrente, cents: 1_000},
-		{casa: minhaCasa, mes: mes1, desc: "Pagamento Fatura", kind: transaction.KindTransferOut, conta: contaCorrente, cents: 30_000},
-		{casa: minhaCasa, mes: mes1, desc: "Pagamento Fatura", kind: transaction.KindTransferIn, conta: contaCartao, cents: 30_000},
+		{casa: minhaCasa, mes: mes1, desc: "Pix Entre Contas", kind: transaction.KindTransferOut, conta: contaCorrente, cents: 30_000},
+		{casa: minhaCasa, mes: mes1, desc: "Pix Entre Contas", kind: transaction.KindTransferIn, conta: contaDigital, cents: 30_000},
 	}
 
 	view := a.exportar(t, minhaCasa, mes1, mes3)
@@ -508,7 +518,7 @@ func TestTipoDaLinhaSaiDoPredicadoDeInvestimento(t *testing.T) {
 	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Aporte Tesouro"), "| investimento |")
 	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Salario"), "| receita |")
 	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Padaria"), "| despesa |")
-	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Pagamento Fatura"), "| transferência |",
+	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Pix Entre Contas"), "| transferência |",
 		"as duas pernas caem na MESMA linha e no MESMO tipo")
 }
 
@@ -673,7 +683,7 @@ func TestCasaVaziaGeraPromptValido(t *testing.T) {
 
 	view := a.exportar(t, minhaCasa, mes3, mes3)
 
-	assert.Contains(t, view.Prompt, "Nenhuma conta ativa cadastrada.")
+	assert.Contains(t, view.Prompt, "Nenhuma conta ativa para listar.")
 	assert.Contains(t, view.Prompt, "Nenhuma categoria ativa cadastrada.")
 	assert.Contains(t, view.Prompt, "Nenhuma movimentação nesta janela de competência.")
 	assert.Equal(t, aiprompt.StatsView{}, view.Stats)
@@ -712,8 +722,8 @@ func TestTipoDivergenteViraVarios(t *testing.T) {
 			"estorno: a mesma descrição como receita e como despesa",
 			"Anuidade Cartao",
 			[]lancamento{
-				{casa: minhaCasa, mes: mes1, desc: "Anuidade Cartao", kind: transaction.KindExpense, conta: contaCartao, cents: 5_000},
-				{casa: minhaCasa, mes: mes1, desc: "Anuidade Cartao", kind: transaction.KindIncome, conta: contaCartao, cents: 5_000},
+				{casa: minhaCasa, mes: mes1, desc: "Anuidade Cartao", kind: transaction.KindExpense, conta: contaDigital, cents: 5_000},
+				{casa: minhaCasa, mes: mes1, desc: "Anuidade Cartao", kind: transaction.KindIncome, conta: contaDigital, cents: 5_000},
 			},
 		},
 		{
@@ -762,6 +772,41 @@ func TestKindDesconhecidoNaoInventaRotuloNemVazaCru(t *testing.T) {
 
 	assert.Contains(t, linhaDaTabela(t, view.Prompt, "Kind Estranho"), "| vários |")
 	assert.NotContains(t, view.Prompt, "reembolso_alienigena", "o kind cru não chega ao texto")
+}
+
+// --- cartão -----------------------------------------------------------------
+
+// Spec 0011: o cartão some do texto inteiro — conta, id, tipo e palavras-chave —
+// e de stats.accounts.
+func TestContaDeCartaoNaoEntraNoPrompt(t *testing.T) {
+	t.Parallel()
+	a := novoAmbiente(t)
+	a.casaComum()
+
+	view := a.exportar(t, minhaCasa, mes1, mes3)
+
+	for _, agulha := range []string{"Roxinho", contaCartao, account.KindCreditCard, "palavra do cartao"} {
+		assert.NotContains(t, view.Prompt, agulha)
+	}
+	assert.Equal(t, 2, view.Stats.Accounts, "corrente e digital; o cartão não conta")
+	assert.Contains(t, view.Prompt, "Cartões de crédito ficam de fora deste texto",
+		"a ausência é declarada, para a IA não concluir que falta conta")
+}
+
+// Casa que só tem cartão: a seção 6 fica sem linhas, e o texto não afirma que
+// não há conta cadastrada — há, e ela é um cartão.
+func TestCasaSoComCartaoNaoListaConta(t *testing.T) {
+	t.Parallel()
+	a := novoAmbiente(t)
+	a.contas.accs = []account.Account{{
+		ID: contaCartao, HouseholdID: minhaCasa, Name: "Roxinho", NameNorm: "roxinho", Kind: account.KindCreditCard,
+	}}
+
+	view := a.exportar(t, minhaCasa, mes1, mes3)
+
+	assert.Zero(t, view.Stats.Accounts)
+	assert.Contains(t, view.Prompt, "Nenhuma conta ativa para listar.")
+	assert.NotContains(t, view.Prompt, "Roxinho")
 }
 
 // --- arquivadas: a linha fica, o nome some -----------------------------------

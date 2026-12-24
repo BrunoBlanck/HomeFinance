@@ -109,6 +109,11 @@ export type TransferDetectResult = ApiSchemas['TransferDetectResult']
 export type TransferDetectItem = ApiSchemas['TransferDetectItem']
 export type TransferDetectUnpairedItem = ApiSchemas['TransferDetectUnpairedItem']
 
+/** Um pagamento de fatura reconhecido (spec 0011), descrito só pela perna da
+ *  conta. Há o que converter quando `paired + cardPaymentsPaired > 0`, nunca só
+ *  por `paired`. */
+export type TransferDetectCardPayment = ApiSchemas['TransferDetectCardPayment']
+
 /** `'no_mirror'` — único motivo nesta emenda. O motivo vira FRASE na tela
  *  ("sem a outra perna gravada"); um motivo novo no contrato quebra a
  *  compilação de quem escolhe a frase. */
@@ -149,18 +154,13 @@ export type CategoryReport = ApiSchemas['CategoryReport']
 export type CategoryReportGroup = ApiSchemas['CategoryReportGroup']
 export type CategoryReportChild = ApiSchemas['CategoryReportChild']
 
-/** `'credit' | 'debit'` — o recorte de CONTAS do relatório por categoria
- *  (ADR-032): `credit` são as contas de cartão de crédito, `debit` todas as
- *  demais. Ausente = todas as contas.
+/** `'category' | 'uncategorized' | 'card_payment'` — o que cada item do
+ *  relatório é (spec 0011).
  *
- *  Derivado do eco `accountGroup` da resposta (que é o mesmo enum do parâmetro
- *  de query), sem o `null` do "todas": o `null` é o jeito da RESPOSTA dizer
- *  "sem recorte"; no pedido, "sem recorte" é a ausência da chave, que é a URL
- *  canônica (o servidor aceita `accountGroup=` vazio com o mesmo significado,
- *  mas o cliente não tem por que escrever uma chave que não recorta nada).
- *  Um valor novo no contrato aparece aqui sozinho
- *  e quebra a compilação do `Record` que o traduz da palavra da URL. */
-export type AccountGroup = NonNullable<CategoryReport['accountGroup']>
+ *  Chave, nome, cor e link da linha saem **daqui**: `categoryId` é nulo tanto em
+ *  `uncategorized` quanto em `card_payment`, e decidir por ele confundiria uma
+ *  pendência com um pagamento. */
+export type CategoryReportBucket = ApiSchemas['CategoryReportBucket']
 
 /** Participação em pontos-base (`0..10000`, 1 bp = 0,01 %), apurada no
  *  **servidor** pelo método do maior resto (ADR-027c). O cliente só formata:
@@ -168,10 +168,25 @@ export type AccountGroup = NonNullable<CategoryReport['accountGroup']>
  *  arredondamento. */
 export type BasisPoints = ApiSchemas['BasisPoints']
 
+// ------------------------------------------- cartão de crédito (spec 0011)
+
+/** O que `GET /card/reports/by-category` devolve. `items` e `totalCents` são só
+ *  compras, brutas; `credits` são estornos e pagamentos recebidos, à parte. O
+ *  cliente **não** subtrai um do outro. */
+export type CardCategoryReport = ApiSchemas['CardCategoryReport']
+
+/** O que `GET /card/transactions` devolve. O `summary` cobre o filtro inteiro,
+ *  não só a página. */
+export type CardTransactionList = ApiSchemas['CardTransactionList']
+
+/** Soma (em módulo) e contagem de um conjunto de linhas do cartão. */
+export type CardTotals = ApiSchemas['CardTotals']
+
 // ------------------------------------ painel: resumo do mês (spec 0008)
 
 /** O que `GET /dashboard?month=` devolve: os três números do mês, as contagens
- *  que os explicam e os dois contadores de estado vazio.
+ *  que os explicam e o contador de estado vazio. Só movimentação: compra no
+ *  cartão não entra em nenhum deles (spec 0011).
  *
  *  Dois campos merecem nota, e as duas notas são sobre **não recalcular nada
  *  aqui**:
@@ -180,10 +195,10 @@ export type BasisPoints = ApiSchemas['BasisPoints']
  *    um dos pouquíssimos campos de dinheiro do contrato sem `minimum: 0`. Ele
  *    chega pronto: subtrair no cliente criaria uma segunda fonte para o mesmo
  *    número (ADR-003, e a lição de 18/09/2026 em `LICOES-FRONTEND.md`).
- *  - `creditCardAccountCount` e `investmentCategoryCount` existem para a tela
- *    distinguir "não tem cartão cadastrado" de "tem cartão e não gastou" **sem
- *    buscar `/accounts` nem `/categories`** — a faixa se monta com um pedido de
- *    rede e só um (spec 0008, aceite 18). */
+ *  - `investmentCategoryCount` existe para a tela distinguir "esta casa não
+ *    marca investimento" de "marca e não investiu neste mês" **sem buscar
+ *    `/categories`** — a faixa se monta com um pedido de rede e só um (spec
+ *    0008, aceite 18). */
 export type DashboardSummary = ApiSchemas['DashboardSummary']
 
 // ------------------------------- categorizar automaticamente (spec 0005)
@@ -228,11 +243,13 @@ export type UpdateTransactionCategoryInput = ApiSchemas['UpdateTransactionCatego
  *  cair no `else` e exibir uma despesa como receita. */
 export type TransactionKind = ApiSchemas['TransactionKind']
 
-/** `'income' | 'expense' | 'transfer' | 'investment'` — o **agrupamento** do
- *  filtro de tipo de `GET /transactions` (spec 0004 §12, emenda E2d).
+/** `'income' | 'expense' | 'card_payment' | 'transfer' | 'investment'` — o
+ *  **agrupamento** do filtro de tipo de `GET /transactions` (spec 0004 §12,
+ *  emenda E2d; spec 0011).
  *
  *  Não é `TransactionKind`: `investment` não é um `kind` (ADR-029b), é o
- *  recorte das linhas cuja categoria tem natureza `investment`/`redemption`. A
+ *  recorte das linhas cuja categoria tem natureza `investment`/`redemption`; e
+ *  `card_payment` é um recorte **dentro** de `expense`. A
  *  allowlist é fechada e **sensível a caixa**, e a ausência da chave é "Tudo" —
  *  o valor `all` não existe e responde 400. A tradução da palavra da URL
  *  (`?tipo=despesas`) para este valor é da tela, e mora num lugar só

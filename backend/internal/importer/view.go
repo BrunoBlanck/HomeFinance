@@ -277,6 +277,10 @@ type ResultView struct {
 	Linked int `json:"linked"`
 
 	BlockedRows []BlockedRowView `json:"blockedRows"`
+
+	// duplicatesAllowed é só para o log da borda: quantas liberações manuais
+	// passaram por cima de um lançamento existente. Fora do contrato.
+	duplicatesAllowed int
 }
 
 // toBatchView monta o DTO do lote.

@@ -34,11 +34,10 @@ const RESUMO: DashboardSummary = {
   month: '2026-09',
   incomeCents: 500_000,
   incomeCount: 3,
-  creditCardExpenseCents: 80_000,
-  creditCardExpenseCount: 2,
+  expenseCents: 80_000,
+  expenseCount: 2,
   investmentNetCents: 165_000,
   investmentCount: 2,
-  creditCardAccountCount: 1,
   investmentCategoryCount: 2,
 }
 
@@ -167,17 +166,13 @@ describe('MonthSummaryBand', () => {
     await esperarAFaixa()
 
     // A ordem foi ratificada pelo usuário em 18/09/2026 e não é negociável.
-    expect(rotulosEmOrdem()).toEqual([
-      'Receita do mês',
-      'Gasto no cartão de crédito',
-      'Investido no mês',
-    ])
+    expect(rotulosEmOrdem()).toEqual(['Receita do mês', 'Despesas do mês', 'Investido no mês'])
 
     expect(valorDe('Receita do mês')).toBe(formatarDinheiro(500_000))
     expect(apoioDe('Receita do mês')).toBe('3 lançamentos')
 
-    expect(valorDe('Gasto no cartão de crédito')).toBe(formatarDinheiro(80_000))
-    expect(apoioDe('Gasto no cartão de crédito')).toBe('2 lançamentos')
+    expect(valorDe('Despesas do mês')).toBe(formatarDinheiro(80_000))
+    expect(apoioDe('Despesas do mês')).toBe('2 lançamentos')
 
     // Com sinal: o `+` é do `sign="always"`, e o número vem PRONTO do servidor.
     expect(valorDe('Investido no mês')).toBe(formatarDinheiro(165_000, { sinal: 'sempre' }))
@@ -234,8 +229,8 @@ describe('MonthSummaryBand', () => {
       resumo({
         incomeCents: 0,
         incomeCount: 0,
-        creditCardExpenseCents: 0,
-        creditCardExpenseCount: 0,
+        expenseCents: 0,
+        expenseCount: 0,
         investmentNetCents: 0,
         investmentCount: 0,
       }),
@@ -244,56 +239,13 @@ describe('MonthSummaryBand', () => {
     await esperarAFaixa()
 
     expect(valorDe('Receita do mês')).toBe(formatarDinheiro(0))
-    expect(valorDe('Gasto no cartão de crédito')).toBe(formatarDinheiro(0))
+    expect(valorDe('Despesas do mês')).toBe(formatarDinheiro(0))
     expect(valorDe('Investido no mês')).toBe(formatarDinheiro(0, { sinal: 'sempre' }))
-    for (const rotulo of ['Receita do mês', 'Gasto no cartão de crédito', 'Investido no mês']) {
+    for (const rotulo of ['Receita do mês', 'Despesas do mês', 'Investido no mês']) {
       expect(apoioDe(rotulo)).toBe('nenhum lançamento')
     }
     // Zero é um valor: nada de travessão aqui.
     expect(screen.queryByText('sem valor')).not.toBeInTheDocument()
-  })
-
-  it('casa sem cartão mostra o traço e o caminho para contas, nunca R$ 0,00', async () => {
-    rotearApi(
-      resumo({
-        creditCardAccountCount: 0,
-        creditCardExpenseCents: 0,
-        creditCardExpenseCount: 0,
-      }),
-    )
-    renderPainel()
-    await esperarAFaixa()
-
-    expect(valorDe('Gasto no cartão de crédito')).toBe('—')
-    expect(faladoEm('Gasto no cartão de crédito')).toBe('sem valor')
-    expect(apoioDe('Gasto no cartão de crédito')).toBe(
-      'Nenhum cartão de crédito cadastrado · Ir para contas',
-    )
-
-    // Link, e não botão — e leva o mês da casca junto.
-    const link = screen.getByRole('link', { name: 'Ir para contas' })
-    expect(link).toHaveAttribute('href', '/contas?mes=2026-09')
-  })
-
-  /** ⚠️ A armadilha do cartão ARQUIVADO (direção do designer, §4).
-   *
-   *  `creditCardAccountCount` conta só cartão vivo, mas o gasto de um cartão
-   *  arquivado continua contando — arquivar não apaga o passado. A condição
-   *  ingênua (`count === 0 → traço`) esconderia dinheiro de verdade. */
-  it('cartão arquivado com gasto no mês mostra o NÚMERO, não o traço', async () => {
-    rotearApi(
-      resumo({
-        creditCardAccountCount: 0,
-        creditCardExpenseCents: 80_000,
-        creditCardExpenseCount: 2,
-      }),
-    )
-    renderPainel()
-    await esperarAFaixa()
-
-    expect(valorDe('Gasto no cartão de crédito')).toBe(formatarDinheiro(80_000))
-    expect(apoioDe('Gasto no cartão de crédito')).toBe('2 lançamentos')
-    expect(screen.queryByRole('link', { name: 'Ir para contas' })).not.toBeInTheDocument()
   })
 
   it('casa sem categoria de investimento mostra o traço e o caminho para categorias', async () => {

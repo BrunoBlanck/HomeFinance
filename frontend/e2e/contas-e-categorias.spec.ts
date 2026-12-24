@@ -26,7 +26,7 @@ test.describe('contas', () => {
   // PRIMEIRO teste do arquivo: é o único que pode contar com a casa vazia.
   test('casa nova não tem conta, e o vazio orienta o próximo passo', async ({ page }) => {
     await page.goto('/contas')
-    await expect(page.getByRole('heading', { name: 'Contas' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Contas' })).toBeVisible()
 
     await expect(page.getByText('Nenhuma conta ainda.')).toBeVisible()
     await expect(page.getByText(/Comece pela conta onde o dinheiro entra/)).toBeVisible()
@@ -51,7 +51,7 @@ test.describe('contas', () => {
 
     // O total do rodapé bate com a única linha.
     await expect(
-      page.getByRole('row', { name: /Total/ }).getByText('1.500,00', { exact: true }),
+      page.getByRole('row', { name: /Total das contas/ }).getByText('1.500,00', { exact: true }),
     ).toBeVisible()
 
     // Arquivar tira da lista padrão...
@@ -90,6 +90,19 @@ test.describe('contas', () => {
     await expect(linha).toBeVisible()
     // Sinal explícito, não só cor.
     await expect(linha.getByText('-800,00', { exact: true })).toBeVisible()
+
+    // O cartão fica na seção dele, sem rodapé, e a dívida não entra no total das
+    // contas: continua sendo o da corrente (spec 0011, critério 16).
+    const contas = page.getByRole('region', { name: 'Contas', exact: true })
+    const cartoes = page.getByRole('region', { name: 'Cartões de crédito', exact: true })
+    await expect(cartoes.getByRole('row', { name: /Cartão Roxo/ })).toBeVisible()
+    await expect(contas.getByRole('row', { name: /Cartão Roxo/ })).toHaveCount(0)
+    await expect(cartoes.getByRole('row', { name: /Total/ })).toHaveCount(0)
+    await expect(
+      contas
+        .getByRole('row', { name: /Total das contas/ })
+        .getByText('1.500,00', { exact: true }),
+    ).toBeVisible()
   })
 
   test('nome duplicado é recusado com o erro no campo certo', async ({ page }) => {
@@ -209,7 +222,7 @@ test.describe('categorias', () => {
 test.describe('casca do app', () => {
   test('o mês vive na URL e sobrevive à troca de tela', async ({ page }) => {
     await page.goto('/contas')
-    await expect(page.getByRole('heading', { name: 'Contas' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Contas' })).toBeVisible()
 
     await page.getByRole('button', { name: /Mês anterior/ }).click()
 
@@ -223,14 +236,14 @@ test.describe('casca do app', () => {
 
     // E um link colado abre exatamente o mesmo mês.
     await page.goto(`/contas?mes=${mes}`)
-    await expect(page.getByRole('heading', { name: 'Contas' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Contas' })).toBeVisible()
     expect(new URL(page.url()).searchParams.get('mes')).toBe(mes)
   })
 
   test('mês inválido na URL não quebra a tela', async ({ page }) => {
     await page.goto('/contas?mes=banana')
 
-    await expect(page.getByRole('heading', { name: 'Contas' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Contas' })).toBeVisible()
     // Caiu no mês corrente, e a tela continua utilizável.
     await expect(page.getByRole('button', { name: /Mês anterior/ })).toBeVisible()
   })

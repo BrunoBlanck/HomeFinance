@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppRouter } from '@/app/router'
 import { MSG_CATEGORIA_RECUSADA } from '@/lib/errors'
-import { fraseDosOutros, proximaLacuna, proximoAtalho } from './AtalhoDeCategoria'
+import { proximaLacuna, proximoAtalho } from './AtalhoDeCategoria'
 
 /** O atalho de categorização vive DENTRO da tabela de `/lancamentos`: o botão
  *  numa célula, o editor numa linha de detalhe, o foco pulando de lacuna em
@@ -937,14 +937,6 @@ describe('AtalhoDeCategoria — estados das categorias', () => {
     ).toBeInTheDocument()
     expect(within(editor).queryByText('Da próxima vez, reconhecer por')).not.toBeInTheDocument()
     expect(within(editor).getByRole('button', { name: 'Categorizar' })).toBeInTheDocument()
-  })
-})
-
-describe('fraseDosOutros', () => {
-  it('conta só os outros e concorda em número', () => {
-    expect(fraseDosOutros(0, 'setembro')).toBe('nenhum outro lançamento de setembro categorizado.')
-    expect(fraseDosOutros(1, 'setembro')).toBe('mais 1 lançamento de setembro categorizado.')
-    expect(fraseDosOutros(7, 'setembro')).toBe('mais 7 lançamentos de setembro categorizados.')
   })
 })
 

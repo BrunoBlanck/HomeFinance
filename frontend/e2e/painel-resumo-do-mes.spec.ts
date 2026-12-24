@@ -42,8 +42,9 @@ const MES_VAZIO = '2031-02'
 /** O mês que `importacao.spec.ts` povoa — o único com dado garantido. */
 const MES_COM_DADO = '2026-08'
 
-/** Os três rótulos, na ordem ratificada pelo usuário em 18/09/2026. */
-const ROTULOS = ['Receita do mês', 'Gasto no cartão de crédito', 'Investido no mês']
+/** Os três rótulos, em ordem. O do meio era o gasto no cartão até 23/12/2026;
+ *  o painel passou a mostrar só movimentação (spec 0011). */
+const ROTULOS = ['Receita do mês', 'Despesas do mês', 'Investido no mês']
 
 function ehPainel(url: string): boolean {
   return url.includes('/api/v1/dashboard')
@@ -98,6 +99,8 @@ test.describe('painel — resumo do mês', () => {
       // Exatamente três números: nenhum quarto derivado (total, saldo,
       // patrimônio, variação contra o mês anterior).
       await expect(regiao.locator('dl dd')).toHaveCount(3)
+      // E nada do cartão: nem o rótulo antigo, nem um link para ele.
+      await expect(regiao).not.toContainText(/cartão|crédito/i)
     } finally {
       page.off('request', aoSair)
       page.off('requestfinished', aoConcluir)

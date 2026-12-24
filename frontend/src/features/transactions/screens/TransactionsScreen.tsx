@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { ApiError } from '@/api/client'
 import type { Transaction, TransactionList } from '@/api/types'
 import {
   aplicarNaBusca,
@@ -10,33 +11,6 @@ import {
   validarBusca,
 } from '@/app/search'
 import { Alert } from '@/components/Alert/Alert'
-import { Badge } from '@/components/Badge/Badge'
-import { Button } from '@/components/Button/Button'
-import { type Column, DataTable, type RowGroup } from '@/components/DataTable/DataTable'
-import { EmptyState } from '@/components/EmptyState/EmptyState'
-import { TrashIcon } from '@/components/icons/TrashIcon'
-import { MoneyText } from '@/components/MoneyText/MoneyText'
-import { Panel } from '@/components/Panel/Panel'
-import { Select } from '@/components/Select/Select'
-import { Skeleton } from '@/components/Skeleton/Skeleton'
-import { useToast } from '@/components/Toast/Toast'
-import { contaPorId, contasQueryOptions, opcoesDeConta } from '@/lib/accounts'
-import { categoriaPorId, categoriasQueryOptions } from '@/lib/categories'
-import { dataCompleta, diaPorExtenso } from '@/lib/civil'
-import { messageForError } from '@/lib/errors'
-import { useFocoNoTitulo } from '@/lib/focus'
-import { formatarDinheiro } from '@/lib/money'
-import { FUSO_PADRAO, mesDaURL, nomeDoMes } from '@/lib/month'
-import { sessionQueryOptions } from '@/lib/session'
-import {
-  deleteTransaction,
-  ehTransferencia,
-  type FiltroDeLancamentos,
-  POR_PAGINA,
-  transactionsInfiniteQueryOptions,
-  transactionsQueryKey,
-  valorComSinal,
-} from '../api/transactions'
 import {
   BotaoDeCategoria,
   EditorDeCategoria,
@@ -46,16 +20,45 @@ import {
   podeEditarCategoria,
   proximaLacuna,
   proximoAtalho,
-} from '../components/AtalhoDeCategoria'
-import { AutoCategorizeDialog } from '../components/AutoCategorizeDialog'
-import { ExcluirLancamentoDialog } from '../components/ExcluirLancamentoDialog'
+} from '@/components/AtalhoDeCategoria/AtalhoDeCategoria'
+import { AutoCategorizeDialog } from '@/components/AutoCategorizeDialog/AutoCategorizeDialog'
+import { Badge } from '@/components/Badge/Badge'
+import { Button } from '@/components/Button/Button'
+import { type Column, DataTable, type RowGroup } from '@/components/DataTable/DataTable'
+import { EmptyState } from '@/components/EmptyState/EmptyState'
+import { ExcluirLancamentoDialog } from '@/components/ExcluirLancamentoDialog/ExcluirLancamentoDialog'
+import { TrashIcon } from '@/components/icons/TrashIcon'
+import { MoneyText } from '@/components/MoneyText/MoneyText'
+import { Panel } from '@/components/Panel/Panel'
+import { Select } from '@/components/Select/Select'
+import { Skeleton } from '@/components/Skeleton/Skeleton'
+import { useToast } from '@/components/Toast/Toast'
+import { contaPorId, contasDeMovimentacao, contasQueryOptions, opcoesDeConta } from '@/lib/accounts'
+import { categoriaPorId, categoriasQueryOptions } from '@/lib/categories'
+import { dataCompleta, diaPorExtenso } from '@/lib/civil'
+import { messageForError } from '@/lib/errors'
+import { useFocoNoTitulo } from '@/lib/focus'
+import { formatarDinheiro } from '@/lib/money'
+import { FUSO_PADRAO, mesDaURL, nomeDoMes } from '@/lib/month'
+import { sessionQueryOptions } from '@/lib/session'
+import { deleteTransaction, rotuloDaLinha } from '@/lib/transactions'
 import {
+  autoCategorize,
+  ehPagamentoDeFatura,
+  ehTransferenciaNeutra,
+  type FiltroDeLancamentos,
+  POR_PAGINA,
+  transactionsInfiniteQueryOptions,
+  transactionsQueryKey,
+  valorComSinal,
+} from '../api/transactions'
+import {
+  fraseDaLinhaQueSaiu,
   fraseDaPendencia,
   fraseDoFiltroDePendencia,
   nenhumDoTipo,
   OPCOES_DE_TIPO,
   palavrasDoTipo,
-  rotuloDaLinha,
   rotuloMostrarTodos,
   rotuloVerPendentes,
   tituloDoDocumento,
@@ -79,7 +82,9 @@ import styles from './TransactionsScreen.module.css'
  *     despesa — dinheiro que troca de bolso dentro da casa não mudou o
  *     patrimônio da casa. Quando o dia tem transferência, o cabeçalho do dia
  *     diz `· 1 transferência`: é a explicação de por que as linhas visíveis não
- *     fecham com o subtotal.
+ *     fecham com o subtotal. O **pagamento de fatura** não é uma delas, embora
+ *     o `kind` seja `transfer_out`: é despesa, com sinal e tom, e soma no dia
+ *     (spec 0011).
  *  3. **Os totais vêm do servidor.** Somar centavos também aqui criaria duas
  *     fontes para o mesmo número, e elas divergem.
  *
@@ -90,7 +95,10 @@ import styles from './TransactionsScreen.module.css'
  *  (spec 0005 §11): a linha se expande num editor — uma aberta por vez. Desde
  *  a §19, a célula da linha **já categorizada** é o mesmo controle no outro
  *  estado fechado, e abre o mesmo editor em modo *trocar*: a categoria se
- *  troca a qualquer momento, sem sair da lista. */
+ *  troca a qualquer momento, sem sair da lista.
+ *
+ *  **Só movimentação.** Compra no cartão mora em `/cartao/compras`: aqui não há
+ *  conta de cartão no filtro, nem linha, nem total dela. */
 export function TransactionsScreen() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -98,6 +106,7 @@ export function TransactionsScreen() {
   // Foco no <h1> na entrada da rota (docs/DESIGN.md).
   const tituloRef = useFocoNoTitulo()
   const carregarMaisRef = useRef<HTMLDivElement>(null)
+  const contagemRef = useRef<HTMLParagraphElement>(null)
 
   // A busca é VALIDADA aqui, e não lida crua de `location.search`.
   //
@@ -137,6 +146,8 @@ export function TransactionsScreen() {
   }
 
   const contas = useQuery(contasQueryOptions(false))
+  // Cartão não é opção deste filtro: a rota responde 404 a ele.
+  const contasDoFiltro = contasDeMovimentacao(contas.data?.items ?? [])
   // A árvore é lida só para dar NOME ao filtro na faixa — o recorte é do
   // servidor, e a lista não espera por ela.
   const categorias = useQuery(categoriasQueryOptions(true))
@@ -174,7 +185,11 @@ export function TransactionsScreen() {
   const visiveis = linhasVisiveis(paginas, soSemCategoria)
   const nomeDoMesAtual = nomeDoMes(mes)
 
-  const { hasNextPage, isFetchingNextPage, isPending, fetchNextPage } = lista
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, isPending, fetchNextPage } = lista
+  // Falhar ao carregar MAIS também põe a query em `isError`, e não pode tirar da
+  // tela as linhas já lidas. O refetch depois dessa falha idem.
+  const erroDaLista =
+    lista.isError && !isFetchNextPageError && !(lista.isFetching && paginas.length > 0)
   const pendentes = resumo?.uncategorizedCount ?? 0
 
   // Com o filtro ligado, a tela pode receber uma página inteira sem nenhuma
@@ -192,6 +207,9 @@ export function TransactionsScreen() {
     if (!soSemCategoria) return
     if (pendentes === 0) return
     if (visiveis.length > 0) return
+    // Falhou: quem tenta de novo é a pessoa. Sem isto cada falha dispararia a
+    // próxima tentativa, sem fim.
+    if (isFetchNextPageError) return
     if (!hasNextPage || isFetchingNextPage || isPending) return
     void fetchNextPage()
   }, [
@@ -200,9 +218,22 @@ export function TransactionsScreen() {
     visiveis.length,
     hasNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
     isPending,
     fetchNextPage,
   ])
+
+  // `Carregar mais` e `Tentar de novo` se trocam quando a página falha ou chega,
+  // e na última página não sobra nenhum: aí o foco fica na contagem, no mesmo
+  // lugar. Só age se ele se perdeu junto com o botão.
+  const [paginaResolvida, setPaginaResolvida] = useState(false)
+  useEffect(() => {
+    if (!paginaResolvida) return
+    setPaginaResolvida(false)
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    const botao = carregarMaisRef.current?.querySelector<HTMLElement>('button')
+    ;(botao ?? contagemRef.current)?.focus()
+  }, [paginaResolvida])
 
   const { dataUpdatedAt } = lista
   useEffect(() => {
@@ -242,11 +273,7 @@ export function TransactionsScreen() {
       await queryClient.invalidateQueries({ queryKey: ['accounts'] })
       setAlvoDaExclusao(null)
       setErroDaExclusao(undefined)
-      toast.sucesso(
-        ehTransferencia(lancamento.kind)
-          ? 'Transferência excluída — as duas pernas.'
-          : 'Lançamento excluído.',
-      )
+      toast.sucesso(fraseDaExclusao(lancamento))
     },
     onError: (error) => setErroDaExclusao(messageForError(error)),
   })
@@ -274,6 +301,9 @@ export function TransactionsScreen() {
   async function carregarMais() {
     const antes = visiveis.length
     const resultado = await fetchNextPage()
+    setPaginaResolvida(true)
+    // O alerta anuncia a falha; "Mais 0 carregados" diria outra coisa.
+    if (resultado.isError) return
     const depois = linhasVisiveis(resultado.data?.pages ?? [], soSemCategoria)
     const novas = depois.length - antes
     const total = totalDoFiltro(resultado.data?.pages[0]?.summary, soSemCategoria)
@@ -310,6 +340,8 @@ export function TransactionsScreen() {
     ),
   }
 
+  const mesmaEtiquetaEmTudo = tipo === 'transferencias' || tipo === 'pagamentos-de-fatura'
+
   const colunas: readonly Column<Transaction>[] = [
     // Sob `investimentos` a palavra vem antes do resto: é ela que diz de que
     // lado o dinheiro andou, agora que o valor deixou de dizer.
@@ -321,10 +353,10 @@ export function TransactionsScreen() {
       hideBelow: 'sm',
       render: (linha) => <span className={styles.conta}>{linha.accountName}</span>,
     },
-    // Sob `transferencias` a coluna Categoria não existe: toda linha traria a
-    // MESMA etiqueta `Transferência`, que é o ruído de escrever "Novo" 59 vezes
-    // (spec 0004 §3.4). O que ela diria já está no título da tela.
-    ...(tipo === 'transferencias' ? [] : [colunaDeCategoria]),
+    // Sob `transferencias` e `pagamentos-de-fatura` a coluna Categoria não
+    // existe: toda linha traria a MESMA etiqueta, que é o ruído de escrever
+    // "Novo" 59 vezes (spec 0004 §3.4). O que ela diria já está no filtro.
+    ...(mesmaEtiquetaEmTudo ? [] : [colunaDeCategoria]),
     {
       key: 'descricao',
       header: 'Descrição',
@@ -333,9 +365,9 @@ export function TransactionsScreen() {
           linha={linha}
           aberto={editandoId === linha.id}
           onAlternar={() => alternarEditor(linha.id)}
-          // Sob transferências a classificação seria a mesma palavra em toda
-          // linha, também na tela estreita: resta o nome da conta.
-          mostrarClassificacao={tipo !== 'transferencias'}
+          // Ali a classificação seria a mesma palavra em toda linha, também na
+          // tela estreita: resta o nome da conta.
+          mostrarClassificacao={!mesmaEtiquetaEmTudo}
         />
       ),
     },
@@ -354,7 +386,7 @@ export function TransactionsScreen() {
         ) : (
           <MoneyText
             cents={valorComSinal(linha.kind, linha.amountCents)}
-            tone={ehTransferencia(linha.kind) ? 'neutral' : 'semantic'}
+            tone={ehTransferenciaNeutra(linha) ? 'neutral' : 'semantic'}
             sign="always"
           />
         ),
@@ -376,7 +408,7 @@ export function TransactionsScreen() {
           // Nunca só "Excluir": numa tabela de 50 linhas, cinquenta botões com
           // o mesmo nome deixam quem navega por lista de controles sem saber
           // qual é qual — e aqui errar a linha apaga dinheiro.
-          aria-label={`Excluir ${rotuloDaLinha(linha)}`}
+          aria-label={`Excluir ${rotuloDaLinha(linha, 'lancamento')}`}
           iconStart={<TrashIcon size={16} />}
         >
           {''}
@@ -408,9 +440,32 @@ export function TransactionsScreen() {
   }))
 
   const total = totalDoFiltro(resumo, soSemCategoria)
-  const contaFiltrada = contaPorId(contas.data?.items ?? [], contaId)
+  const contaFiltrada = contaPorId(contasDoFiltro, contaId)
+  // O 404 não diz QUAL filtro não existe. A conta é a suspeita, a menos que ela
+  // esteja entre as contas da casa e haja uma categoria na URL para culpar.
+  const contaInexistente =
+    erroDaLista &&
+    contaId !== undefined &&
+    lista.error instanceof ApiError &&
+    lista.error.status === 404 &&
+    (categoriaId === undefined || contaFiltrada === undefined)
   const procurandoNoResto =
     soSemCategoria && pendentes > 0 && visiveis.length === 0 && (hasNextPage || isFetchingNextPage)
+
+  // Um elemento só, em um de dois lugares: no rodapé, ou no vazio quando a busca
+  // por pendências falhou antes de achar a primeira linha.
+  const erroAoCarregarMais = isFetchNextPageError ? (
+    <Alert
+      tone="error"
+      action={
+        <Button size="sm" onClick={() => void carregarMais()} loading={isFetchingNextPage}>
+          Tentar de novo
+        </Button>
+      }
+    >
+      Não foi possível carregar mais lançamentos.
+    </Alert>
+  ) : null
 
   return (
     <div className={styles.pagina}>
@@ -433,15 +488,14 @@ export function TransactionsScreen() {
 
       {/* Chegou de `/importar/{id}/resultado` com um pagamento de fatura que a
           pessoa deixou de fora. O aviso é a continuação daquele texto: enquanto
-          a transferência não for registrada, a dívida do cartão não volta a
-          zero. */}
+          o pagamento não for registrado, ele falta em Despesas e a dívida do
+          cartão não diminui. */}
       {transferenciaPendente ? (
         <Alert tone="warning" title="Falta registrar o pagamento da fatura">
           O pagamento de {formatarDinheiro(transferenciaPendente.valorCents)} de{' '}
           {dataCompleta(transferenciaPendente.data)}, na {transferenciaPendente.contaOrigemNome},
-          ficou de fora da importação. Enquanto ele não for registrado como transferência para o
-          cartão, a fatura continua com o valor cheio: o dinheiro já saiu da conta, mas a dívida do
-          cartão não foi abatida.
+          ficou de fora da importação. Despesas está menor que o real nesse valor, e a dívida do
+          cartão não diminuiu. Importe o extrato de novo e registre o pagamento na revisão.
         </Alert>
       ) : null}
 
@@ -456,7 +510,21 @@ export function TransactionsScreen() {
         onCategorizar={() => setCategorizando(true)}
       />
 
-      {lista.isError ? (
+      {contaInexistente ? (
+        // Link antigo de cartão ou conta excluída. Sem "Tentar de novo": o
+        // mesmo pedido daria o mesmo 404. A saída é soltar o filtro.
+        <Alert
+          tone="error"
+          title="Não encontramos esta conta."
+          action={
+            <Button onClick={() => trocarBusca({ conta: undefined })}>
+              Mostrar todas as contas
+            </Button>
+          }
+        >
+          Ela pode ter sido excluída ou não fazer parte desta tela.
+        </Alert>
+      ) : erroDaLista ? (
         <Alert
           tone="error"
           title="Não foi possível carregar os lançamentos."
@@ -476,7 +544,7 @@ export function TransactionsScreen() {
                 label="Conta"
                 density="compact"
                 placeholder="Todas as contas"
-                options={opcoesDeConta(contas.data?.items ?? [])}
+                options={opcoesDeConta(contasDoFiltro)}
                 value={contaId ?? ''}
                 onChange={(evento) =>
                   trocarBusca({
@@ -539,14 +607,18 @@ export function TransactionsScreen() {
                 <EditorDeCategoria
                   linha={linha}
                   mes={mes}
-                  tipo={tipo}
+                  alvo="lancamento"
+                  autoCategorizar={autoCategorize}
+                  fraseDeSaida={(natureza, sujeito) => fraseDaLinhaQueSaiu(tipo, natureza, sujeito)}
                   onCancelar={() => setEditando(null)}
                   onGravado={aoGravar}
                 />
               ) : null
             }
             empty={
-              procurandoNoResto ? (
+              erroAoCarregarMais ? (
+                <div ref={carregarMaisRef}>{erroAoCarregarMais}</div>
+              ) : procurandoNoResto ? (
                 <p className={styles.procurando} role="status">
                   Procurando lançamentos sem categoria nas próximas páginas…
                 </p>
@@ -570,7 +642,7 @@ export function TransactionsScreen() {
 
           {visiveis.length > 0 ? (
             <div className={styles.rodape}>
-              <p className={styles.contagem}>
+              <p className={styles.contagem} ref={contagemRef} tabIndex={-1}>
                 {hasNextPage
                   ? `Mostrando ${visiveis.length} de ${total} ${total === 1 ? 'lançamento' : 'lançamentos'}`
                   : `${total} ${total === 1 ? 'lançamento' : 'lançamentos'} — é tudo o que existe no filtro.`}
@@ -580,26 +652,17 @@ export function TransactionsScreen() {
                   linhas já lidas continuam lá e a falha fica onde estava o
                   botão. Perder 50 linhas carregadas por causa da 51ª é castigo
                   desproporcional. */}
-              {lista.isFetchNextPageError ? (
-                <Alert
-                  tone="error"
-                  action={
-                    <Button size="sm" onClick={() => void carregarMais()}>
-                      Tentar de novo
-                    </Button>
-                  }
-                >
-                  Não foi possível carregar mais lançamentos.
-                </Alert>
-              ) : hasNextPage ? (
+              {erroAoCarregarMais || hasNextPage ? (
                 <div ref={carregarMaisRef}>
-                  <Button
-                    variant="secondary"
-                    onClick={() => void carregarMais()}
-                    loading={isFetchingNextPage}
-                  >
-                    Carregar mais {Math.min(POR_PAGINA, Math.max(total - visiveis.length, 1))}
-                  </Button>
+                  {erroAoCarregarMais ?? (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void carregarMais()}
+                      loading={isFetchingNextPage}
+                    >
+                      Carregar mais {Math.min(POR_PAGINA, Math.max(total - visiveis.length, 1))}
+                    </Button>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -615,6 +678,7 @@ export function TransactionsScreen() {
 
       <ExcluirLancamentoDialog
         lancamento={alvoDaExclusao}
+        alvo="lancamento"
         {...(alvoDaExclusao ? { contraparte: acharContraparte(visiveis, alvoDaExclusao) } : {})}
         onCancel={() => {
           setAlvoDaExclusao(null)
@@ -630,6 +694,8 @@ export function TransactionsScreen() {
       <AutoCategorizeDialog
         open={categorizando}
         mes={mes}
+        alvo="lancamento"
+        autoCategorizar={autoCategorize}
         onClose={() => setCategorizando(false)}
       />
     </div>
@@ -815,7 +881,9 @@ function Resumo({
     )
   }
 
-  if (tipo === 'despesas') {
+  // Pagamentos de fatura: o mesmo `Saiu`, sem a 2ª linha. Aporte não é
+  // pagamento, e citá-lo aqui explicaria uma ausência que ninguém notou.
+  if (tipo === 'despesas' || tipo === 'pagamentos-de-fatura') {
     return (
       <div className={styles.faixaDeNumeros}>
         <p className={styles.resumo}>
@@ -823,7 +891,9 @@ function Resumo({
             Saiu <MoneyText cents={saiuCents} />
           </span>
         </p>
-        <ResumoFora aportadoCents={aportadoCents} resgatadoCents={0} />
+        {tipo === 'despesas' ? (
+          <ResumoFora aportadoCents={aportadoCents} resgatadoCents={0} />
+        ) : null}
       </div>
     )
   }
@@ -900,6 +970,19 @@ function ResumoFora({
   )
 }
 
+/** A palavra da linha que não tem categoria por desenho — nunca uma pendência.
+ *
+ *  Pagamento de fatura vem antes: o `kind` dele também é de transferência. */
+function etiquetaSemCategoria(linha: Transaction): string {
+  return ehPagamentoDeFatura(linha) ? 'Pagamento de fatura' : 'Transferência'
+}
+
+function fraseDaExclusao(linha: Transaction): string {
+  if (ehPagamentoDeFatura(linha)) return 'Pagamento de fatura excluído. A dívida do cartão voltou.'
+  if (ehTransferenciaNeutra(linha)) return 'Transferência excluída — as duas pernas.'
+  return 'Lançamento excluído.'
+}
+
 type PropsDoAtalho = {
   linha: Transaction
   aberto: boolean
@@ -907,10 +990,10 @@ type PropsDoAtalho = {
 }
 
 function CelulaDeCategoria({ linha, aberto, onAlternar }: PropsDoAtalho) {
-  // Transferência não tem categoria por desenho, e a etiqueta neutra diz isso
-  // com uma palavra. Pintá-la gastaria --income/--expense em algo que não é
-  // receita nem despesa.
-  if (!podeEditarCategoria(linha)) return <Badge>Transferência</Badge>
+  // Transferência e pagamento de fatura não têm categoria por desenho, e a
+  // etiqueta neutra diz isso com uma palavra. A cor fica no valor, e só no do
+  // pagamento, que é despesa.
+  if (!podeEditarCategoria(linha)) return <Badge>{etiquetaSemCategoria(linha)}</Badge>
   // Nos dois estados é o MESMO controle, e não uma etiqueta: a lacuna é onde a
   // dívida se paga, e o nome é onde a categoria se troca a qualquer momento
   // (emenda §19). O <span> de antes não era alcançável pelo teclado.
@@ -945,9 +1028,8 @@ function CelulaDeDescricao({
                 onAlternar={onAlternar}
               />
             ) : (
-              // Só sobra a perna de transferência: ela não tem categoria por
-              // desenho, e a palavra é o que a coluna escondida diria.
-              'Transferência'
+              // A palavra é o que a coluna escondida diria.
+              etiquetaSemCategoria(linha)
             )}
           </>
         ) : (
@@ -965,7 +1047,13 @@ function Atalho({
   onAlternar,
 }: PropsDoAtalho & { instancia: InstanciaDoAtalho }) {
   return (
-    <BotaoDeCategoria linha={linha} instancia={instancia} aberto={aberto} onToggle={onAlternar} />
+    <BotaoDeCategoria
+      linha={linha}
+      alvo="lancamento"
+      instancia={instancia}
+      aberto={aberto}
+      onToggle={onAlternar}
+    />
   )
 }
 
@@ -1098,7 +1186,8 @@ function VazioComOrientacao({
 type DiaDeLancamentos = {
   data: string
   linhas: Transaction[]
-  /** Só receita e despesa. Transferência fica de fora — ver `rotuloDoDia`. */
+  /** Receita e despesa, pagamento de fatura incluído. Transferência fica de
+   *  fora — ver `rotuloDoDia`. */
   subtotalCents: number
   transferencias: number
 }
@@ -1118,7 +1207,7 @@ export function agruparPorDia(linhas: readonly Transaction[]): DiaDeLancamentos[
       porDia.set(linha.occurredOn, dia)
     }
     dia.linhas.push(linha)
-    if (ehTransferencia(linha.kind)) {
+    if (ehTransferenciaNeutra(linha)) {
       dia.transferencias += 1
       continue
     }
@@ -1136,7 +1225,7 @@ export function agruparPorDia(linhas: readonly Transaction[]): DiaDeLancamentos[
  *
  *  Sem subtotal (`tipo=transferencias`), o sufixo também não existe: ele é a
  *  explicação de uma conta que não está mais na tela, e viraria rótulo repetido
- *  em todo cabeçalho. Nos outros três filtros não há linha de transferência,
+ *  em todo cabeçalho. Nos outros filtros não há linha de transferência neutra,
  *  então o sufixo só aparece mesmo em **Tudo**. */
 export function rotuloDoDia(dia: DiaDeLancamentos, comSubtotal = true): string {
   const data = diaPorExtenso(dia.data)
@@ -1148,9 +1237,8 @@ export function rotuloDoDia(dia: DiaDeLancamentos, comSubtotal = true): string {
 /** As linhas que a tabela mostra, já com o filtro de "sem categoria" aplicado.
  *
  *  O filtro é do CLIENTE porque o contrato da E2 só filtra por mês e conta. A
- *  regra copia a do servidor à risca — só receita e despesa contam como
- *  pendência; transferência não tem categoria por desenho e nunca poderia ser
- *  resolvida. Se as duas regras divergissem, a faixa diria "12" e a tela
+ *  regra copia a do servidor à risca — transferência e pagamento de fatura não
+ *  têm categoria por desenho e nunca contam como pendência. Se as duas regras divergissem, a faixa diria "12" e a tela
  *  mostraria outro número. */
 function linhasVisiveis(
   paginas: readonly TransactionList[],
@@ -1158,7 +1246,7 @@ function linhasVisiveis(
 ): Transaction[] {
   const todas = paginas.flatMap((pagina) => pagina.items)
   if (!soSemCategoria) return todas
-  return todas.filter((linha) => linha.categoryId === null && !ehTransferencia(linha.kind))
+  return todas.filter((linha) => linha.categoryId === null && podeEditarCategoria(linha))
 }
 
 function totalDoFiltro(

@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/httpserver"
 	"github.com/brunorblanck/homefinance/backend/internal/report"
 	"github.com/brunorblanck/homefinance/backend/internal/session"
@@ -17,12 +16,10 @@ import (
 // Query malformada é 400 na CADEIA — os casos de ponta a ponta, com os
 // parâmetros reais de GET /reports/by-category.
 //
-// O defeito: `r.URL.Query()` descarta o erro de `url.ParseQuery`, e desde o Go
-// 1.17 esse parser PULA o par que não consegue ler. `?accountGroup=credit;debit`
-// chegava à borda como chave AUSENTE, que o ADR-032 lê como "sem recorte" — a
-// resposta virava o mês de TODAS as contas, com 200. A regra escrita do ADR-032
-// ("valor fora da allowlist é 400 na borda, nunca 'sem filtro'") não alcançava
-// o caso porque a borda recebia a chave ausente.
+// O defeito que a guarda evita: `r.URL.Query()` descarta o erro de
+// `url.ParseQuery`, e desde o Go 1.17 esse parser PULA o par que não consegue
+// ler. `?kind=income;` chegaria à borda como chave AUSENTE, que esta rota lê
+// como `expense` — 200 com a natureza que ninguém pediu.
 //
 // A mecânica do middleware está em
 // internal/platform/httpserver/wellformedquery_test.go; o que se mede aqui é a
@@ -58,32 +55,26 @@ func indexDaQuery(alvo string) int {
 	return -1
 }
 
-// Critérios 1, 2 e 3: as três formas de query malformada que hoje respondiam
-// 200 com o recorte EVAPORADO agora param em 400.
+// As formas de query malformada em que o parâmetro evaporaria param em 400.
 func TestQueryMalformadaEmByCategoryEh400(t *testing.T) {
 	t.Parallel()
 
 	casos := map[string]string{
-		// 1: hoje 200 com TODAS as contas.
-		"ponto e vírgula cru no valor": "?month=2026-09&accountGroup=credit;debit",
-		// 2: hoje 200 com accountGroup=credit — o HPP nem dispara.
-		"segunda ocorrência quebrada": "?month=2026-09&accountGroup=credit&accountGroup=debit;",
-		// 3: escape percentual inválido e percent solto.
-		"escape percentual inválido": "?month=2026-09&accountGroup=cred%zzit",
-		"percent solto no fim":       "?month=2026-09&accountGroup=credit%",
-		"chave quebrada":             "?month=2026-09&account%Group=credit",
+		"ponto e vírgula cru no valor": "?month=2026-09&kind=income;expense",
+		// Sem a guarda, seria 200 com kind=income — o HPP nem dispara.
+		"segunda ocorrência quebrada": "?month=2026-09&kind=income&kind=expense;",
+		"escape percentual inválido":  "?month=2026-09&kind=inc%zzome",
+		"percent solto no fim":        "?month=2026-09&kind=income%",
+		"chave quebrada":              "?month=2026-09&ki%nd=income",
+		// A chave que deixou de existir também não abre exceção.
+		"accountGroup com ponto e vírgula": "?month=2026-09&accountGroup=credit;debit",
 	}
 	for nome, query := range casos {
 		t.Run(nome, func(t *testing.T) {
 			t.Parallel()
 
 			a := novoHTTPAmbiente(t)
-			a.conta(minhaCasa, "cartao", "Cartão", account.KindCreditCard, false)
-			a.conta(minhaCasa, "corrente", "Corrente", account.KindChecking, false)
-			a.ledger.rows = []report.CategoryAccountTotal{
-				linhaConta(nil, "cartao", 1_000, 1),
-				linhaConta(nil, "corrente", 2_000, 1),
-			}
+			a.ledger.rows = []report.CategoryTotal{linha(nil, 2_000, 1)}
 
 			rec := a.pelaCadeia(t, minhaCasa, query)
 			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
@@ -94,6 +85,7 @@ func TestQueryMalformadaEmByCategoryEh400(t *testing.T) {
 			assert.NotContains(t, corpo, ";")
 			assert.NotContains(t, corpo, "%zz")
 			assert.NotContains(t, corpo, "credit")
+			assert.NotContains(t, corpo, "income")
 			assert.NotContains(t, corpo, "invalid")
 			assert.NotContains(t, corpo, "semicolon")
 			assert.NotContains(t, corpo, "escape")
@@ -106,14 +98,14 @@ func TestQueryMalformadaEmByCategoryEh400(t *testing.T) {
 			// Nada foi consultado, e a query não foi para o log.
 			assert.Empty(t, a.ledger.chamadas, "a requisição parou antes do serviço")
 			assert.NotContains(t, a.logs.String(), ";")
-			assert.NotContains(t, a.logs.String(), "accountGroup")
+			assert.NotContains(t, a.logs.String(), "kind")
 		})
 	}
 }
 
 // Critério 4: a guarda NÃO rouba o caso legítimo. `%3B` é o ponto e vírgula
-// ESCAPADO — query bem formada cujo valor é a string "credit;debit" —, e ela
-// segue o caminho normal da allowlist: 400 em `fields.accountGroup` com a
+// ESCAPADO — query bem formada cujo valor é a string "income;expense" —, e ela
+// segue o caminho normal da allowlist: 400 em `fields.kind` com a
 // redação do parâmetro.
 //
 // É a diferença entre "não consigo ler o que você mandou" (sem campo) e "li e
@@ -122,14 +114,13 @@ func TestPontoEVirgulaEscapadoContinuaCaindoNaAllowlistDoParametro(t *testing.T)
 	t.Parallel()
 
 	a := novoHTTPAmbiente(t)
-	rec := a.pelaCadeia(t, minhaCasa, "?month=2026-09&accountGroup=credit%3Bdebit")
+	rec := a.pelaCadeia(t, minhaCasa, "?month=2026-09&kind=income%3Bexpense")
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
 	var env httpserver.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
 	assert.Equal(t, httpserver.CodeValidationFailed, env.Error.Code)
-	require.Contains(t, env.Error.Fields, "accountGroup")
-	assert.Equal(t, "Informe credit ou debit.", env.Error.Fields["accountGroup"])
+	assert.Equal(t, "Informe expense ou income.", env.Error.Fields["kind"])
 }
 
 // Critério 8: requisição sem query e com query válida seguem idênticas à
@@ -138,16 +129,15 @@ func TestQueryValidaOuAusenteAtravessaAGuardaSemMudarNada(t *testing.T) {
 	t.Parallel()
 
 	for nome, query := range map[string]string{
-		"sem query":     "",
-		"query válida":  "?month=2026-09",
-		"com o recorte": "?month=2026-09&accountGroup=credit",
+		"sem query":      "",
+		"query válida":   "?month=2026-09",
+		"com a natureza": "?month=2026-09&kind=income",
 	} {
 		t.Run(nome, func(t *testing.T) {
 			t.Parallel()
 
 			a := novoHTTPAmbiente(t)
-			a.conta(minhaCasa, "cartao", "Cartão", account.KindCreditCard, false)
-			a.ledger.rows = []report.CategoryAccountTotal{linhaConta(nil, "cartao", 1_000, 1)}
+			a.ledger.rows = []report.CategoryTotal{linha(nil, 1_000, 1)}
 
 			comGuarda := a.pelaCadeia(t, minhaCasa, query)
 			semGuarda := a.chamar(t, minhaCasa, "/api/v1/reports/by-category"+query)

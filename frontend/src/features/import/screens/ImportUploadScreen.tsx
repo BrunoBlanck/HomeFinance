@@ -14,13 +14,17 @@ import { Panel } from '@/components/Panel/Panel'
 import { PasswordField } from '@/components/PasswordField/PasswordField'
 import { Select } from '@/components/Select/Select'
 import {
+  cartoesDeCredito,
+  contasDeMovimentacao,
   contasQueryOptions,
+  ehCartao,
   INSTITUICOES,
   opcoesDeConta,
   ROTULO_DA_INSTITUICAO,
 } from '@/lib/accounts'
 import { useFocoNoTitulo } from '@/lib/focus'
 import { FUSO_PADRAO, hojeNoFuso } from '@/lib/month'
+import type { OrigemDaImportacao } from '@/lib/navigation'
 import { sessionQueryOptions } from '@/lib/session'
 import { criarImportacao } from '../api/imports'
 import { ImportStepper } from '../components/ImportStepper'
@@ -41,6 +45,65 @@ type ErrosDoPasso1 = {
   geral?: string
 }
 
+/** Tudo o que muda de um lado para o outro (docs/DESIGN.md, spec 0011 (h)). Um
+ *  objeto por lado, e não um ternário por frase: a tela mostra **uma seção por
+ *  vez**, e as duas se leem inteiras aqui. */
+type TextosDaOrigem = {
+  opcao: string
+  destino: string
+  escolha: string
+  dica: string
+  arquivo: string
+  dicaDoArquivo: string
+  faltaDestino: string
+  faltaArquivo: string
+  semCadastro: string
+  criar: string
+  naoEDaqui: string
+  naoRecebe: string
+  naoExiste: string
+  novaConta: AccountPrefill
+}
+
+const TEXTOS: Record<OrigemDaImportacao, TextosDaOrigem> = {
+  extrato: {
+    opcao: 'Extrato da conta',
+    destino: 'Conta',
+    escolha: 'Escolha a conta',
+    dica: 'É a conta a que este extrato pertence.',
+    arquivo: 'Arquivo do extrato',
+    dicaDoArquivo:
+      'CSV do Nubank ou do Inter, ou o ZIP do C6, do jeito que foi baixado — sem renomear nem abrir e salvar de novo.',
+    faltaDestino: 'Escolha a conta de destino.',
+    faltaArquivo: 'Escolha o arquivo do extrato.',
+    semCadastro: 'Nenhuma conta cadastrada.',
+    criar: 'Criar conta',
+    naoEDaqui: 'Este arquivo não é desta conta. Escolha a conta a que ele pertence.',
+    naoRecebe: 'Esta conta não pode receber importação. Escolha outra conta de destino.',
+    naoExiste: 'Esta conta não existe mais. Escolha outra conta de destino.',
+    novaConta: { kind: 'checking' },
+  },
+  fatura: {
+    opcao: 'Fatura do cartão',
+    destino: 'Cartão de crédito',
+    escolha: 'Escolha o cartão',
+    dica: 'É o cartão a que esta fatura pertence.',
+    arquivo: 'Arquivo da fatura',
+    dicaDoArquivo:
+      'CSV do Nubank ou o ZIP do C6, do jeito que foi baixado — sem renomear nem abrir e salvar de novo.',
+    faltaDestino: 'Escolha o cartão de destino.',
+    faltaArquivo: 'Escolha o arquivo da fatura.',
+    semCadastro: 'Nenhum cartão de crédito cadastrado.',
+    criar: 'Criar cartão',
+    naoEDaqui: 'Este arquivo não é deste cartão. Escolha o cartão a que ele pertence.',
+    naoRecebe: 'Este cartão não pode receber importação. Escolha outro cartão de destino.',
+    naoExiste: 'Este cartão não existe mais. Escolha outro cartão de destino.',
+    novaConta: { kind: 'credit_card' },
+  },
+}
+
+const ORIGENS: readonly OrigemDaImportacao[] = ['extrato', 'fatura']
+
 /** O que o `IMPORT_TARGET_MISMATCH` virou: não um beco ("não é desta conta"),
  *  mas um caminho. O servidor diz por que não bateu (`fields.reason`) e a tela
  *  oferece a saída — escolher ou criar a conta certa. */
@@ -50,6 +113,11 @@ type Recuperacao =
   | { tipo: 'wrong_institution'; detectada: Institution | null; daConta: Institution | null }
 
 /** Passo 1 da importação — enviar o arquivo.
+ *
+ *  A pessoa primeiro diz **o que** vai enviar — extrato de conta ou fatura de
+ *  cartão —, e a tela mostra só o destino daquele lado: conta e cartão nunca
+ *  dividem a mesma lista (spec 0011 (h)). Se o servidor disser que o arquivo é do
+ *  outro lado, a opção troca sozinha e o arquivo fica.
  *
  *  Nada é gravado aqui: esta tela manda o arquivo para ANÁLISE, e o resultado
  *  vai para um *staging* que só vira lançamento depois que a pessoa aprovar no
@@ -64,6 +132,16 @@ export function ImportUploadScreen() {
   // Foco no <h1> na entrada da rota (docs/DESIGN.md).
   const tituloRef = useFocoNoTitulo()
   const senhaRef = useRef<HTMLInputElement>(null)
+  const destinoRef = useRef<HTMLSelectElement>(null)
+  const contaRecemCriada = useRef(false)
+
+  // Quem chega pelo botão "Importar fatura" das telas do cartão já abre nela. É
+  // valor INICIAL: depois disso, quem manda é a pessoa.
+  const origemPedida = useRouterState({
+    select: (estado) => estado.location.state.origemDaImportacao,
+  })
+  const [origem, setOrigem] = useState<OrigemDaImportacao>(origemPedida ?? 'extrato')
+  const textos = TEXTOS[origem]
 
   const [contaId, setContaId] = useState('')
   const [arquivo, setArquivo] = useState<File | null>(null)
@@ -84,6 +162,10 @@ export function ImportUploadScreen() {
   // quem sabe o fuso é a sessão (ADR-019).
   const hoje = hojeNoFuso(session.data?.household.timezone ?? FUSO_PADRAO)
   const contasItens = contas.data?.items ?? []
+  const contasDoLado =
+    origem === 'fatura' ? cartoesDeCredito(contasItens) : contasDeMovimentacao(contasItens)
+  // Só com a lista na mão: antes disso, "nenhuma conta cadastrada" seria chute.
+  const semCadastro = contas.isSuccess && contasDoLado.length === 0
 
   useEffect(() => {
     document.title = 'Importar extrato · HomeFinance'
@@ -95,6 +177,14 @@ export function ImportUploadScreen() {
   useEffect(() => {
     if (pediuSenha) senhaRef.current?.focus()
   }, [pediuSenha])
+
+  // O botão que abriu o diálogo some quando a conta passa a existir, e o foco
+  // cairia no <body>. Ele vai para o seletor, já com a conta nova escolhida.
+  useEffect(() => {
+    if (dialogoContaAberto || !contaRecemCriada.current) return
+    contaRecemCriada.current = false
+    destinoRef.current?.focus()
+  }, [dialogoContaAberto])
 
   const enviar = useMutation({
     mutationFn: () => {
@@ -113,32 +203,47 @@ export function ImportUploadScreen() {
       void navigate({ to: '/importar/$importId/revisar', params: { importId: lote.id } })
     },
     onError: (error) => {
-      const resultado = interpretarErro(error)
+      const resultado = interpretarErro(error, textos)
       setErros(resultado.erros)
       // `pediuSenha` é sticky: um erro que não seja de senha não pode esconder o
       // campo que um erro anterior revelou.
       if (resultado.pediuSenha) setPediuSenha(true)
       setRecuperacao(resultado.recuperacao)
+      // Arquivo do outro lado: a tela troca a opção sozinha. O arquivo fica; o
+      // destino escolhido era do lado errado, então sai.
+      const ladoDoArquivo = origemDoArquivo(resultado.recuperacao)
+      if (ladoDoArquivo) {
+        setOrigem(ladoDoArquivo)
+        setContaId('')
+      }
     },
   })
+
+  /** Trocar de lado mantém o arquivo e limpa o destino e os erros — os dois eram
+   *  sobre a opção anterior. O foco fica no rádio. */
+  function trocarOrigem(nova: OrigemDaImportacao) {
+    setOrigem(nova)
+    setContaId('')
+    setErros({})
+    setRecuperacao(null)
+  }
 
   function submeter(evento: React.FormEvent) {
     evento.preventDefault()
 
     const encontrados: ErrosDoPasso1 = {}
-    if (!contaId) encontrados.conta = 'Escolha a conta de destino.'
-    if (!arquivo) encontrados.arquivo = 'Escolha o arquivo do extrato ou da fatura.'
+    if (!contaId) encontrados.conta = textos.faltaDestino
+    if (!arquivo) encontrados.arquivo = textos.faltaArquivo
     setErros(encontrados)
     if (encontrados.conta || encontrados.arquivo) return
 
     enviar.mutate()
   }
 
-  /** Abre o diálogo de conta já preenchido a partir do motivo do erro — cartão
-   *  de crédito para uma fatura, conta corrente para um extrato. */
-  function criarConta() {
-    if (!recuperacao) return
-    setPrefillConta(prefillDaRecuperacao(recuperacao))
+  /** Abre o diálogo de conta já preenchido: cartão de crédito para uma fatura,
+   *  conta corrente para um extrato. */
+  function criarConta(inicial: AccountPrefill) {
+    setPrefillConta(inicial)
     setDialogoContaAberto(true)
   }
 
@@ -162,9 +267,27 @@ export function ImportUploadScreen() {
 
       {flash ? <FlashAlert flash={flash} /> : null}
 
-      <form onSubmit={submeter} noValidate>
+      <form onSubmit={submeter} noValidate className={styles.formulario}>
+        <fieldset className={styles.origem}>
+          <legend className={styles.origemLegenda}>O que você vai importar?</legend>
+          <div className={styles.origemOpcoes}>
+            {ORIGENS.map((opcao) => (
+              <label key={opcao} className={styles.origemOpcao}>
+                <input
+                  type="radio"
+                  name="origem-da-importacao"
+                  value={opcao}
+                  checked={origem === opcao}
+                  onChange={() => trocarOrigem(opcao)}
+                />
+                <span>{TEXTOS[opcao].opcao}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
         <Panel
-          title="Arquivo"
+          title={textos.opcao}
           footer={
             <p className={styles.rodape}>
               O arquivo fica no servidor só até você concluir ou cancelar esta importação.
@@ -175,29 +298,45 @@ export function ImportUploadScreen() {
             {recuperacao ? (
               <BlocoRecuperacao
                 recuperacao={recuperacao}
-                contas={contasItens}
+                contas={contasDoLado}
+                placeholder={textos.escolha}
                 contaId={contaId}
                 onEscolherConta={setContaId}
-                onCriarConta={criarConta}
+                onCriarConta={() => criarConta(prefillDaRecuperacao(recuperacao))}
               />
             ) : null}
 
             {erros.geral ? <FormError id="importar-erro">{erros.geral}</FormError> : null}
 
-            <Select
-              label="Conta de destino"
-              placeholder="Escolha a conta"
-              hint="É a conta ou o cartão a que este arquivo pertence."
-              options={opcoesDeConta(contasItens)}
-              value={contaId}
-              onChange={(evento) => setContaId(evento.target.value)}
-              {...(erros.conta ? { error: erros.conta } : {})}
-            />
+            {semCadastro ? (
+              <div className={styles.semCadastro}>
+                <p>{textos.semCadastro}</p>
+                <Button
+                  variant="secondary"
+                  onClick={() => criarConta(textos.novaConta)}
+                  iconStart={<PlusIcon size={18} />}
+                >
+                  {textos.criar}
+                </Button>
+                {erros.conta ? <FormError id="importar-destino">{erros.conta}</FormError> : null}
+              </div>
+            ) : (
+              <Select
+                ref={destinoRef}
+                label={textos.destino}
+                placeholder={textos.escolha}
+                hint={textos.dica}
+                options={opcoesDeConta(contasDoLado)}
+                value={contaId}
+                onChange={(evento) => setContaId(evento.target.value)}
+                {...(erros.conta ? { error: erros.conta } : {})}
+              />
+            )}
 
             <FileField
-              label="Arquivo do extrato ou da fatura"
+              label={textos.arquivo}
               accept={EXTENSOES}
-              hint="CSV do Nubank ou do Inter, ou o ZIP do C6, do jeito que foi baixado — sem renomear nem abrir e salvar de novo."
+              hint={textos.dicaDoArquivo}
               file={arquivo}
               onSelect={(escolhido) => {
                 setArquivo(escolhido)
@@ -270,6 +409,11 @@ export function ImportUploadScreen() {
           // A conta nova entra no seletor (a query de contas foi invalidada) e
           // já fica pré-selecionada; o passo seguinte é reenviar o arquivo.
           setContaId(conta.id)
+          // O tipo é editável no diálogo: a opção acompanha a conta que de fato
+          // nasceu, senão o destino escolhido não estaria na lista.
+          setOrigem(ehCartao(conta) ? 'fatura' : 'extrato')
+          setErros(({ conta: _resolvido, ...resto }) => resto)
+          contaRecemCriada.current = true
         }}
       />
     </div>
@@ -284,12 +428,15 @@ export function ImportUploadScreen() {
 function BlocoRecuperacao({
   recuperacao,
   contas,
+  placeholder,
   contaId,
   onEscolherConta,
   onCriarConta,
 }: {
   recuperacao: Recuperacao
+  /** Só as do lado escolhido — conta e cartão não se misturam aqui também. */
   contas: readonly Account[]
+  placeholder: string
   contaId: string
   onEscolherConta: (id: string) => void
   onCriarConta: () => void
@@ -305,7 +452,7 @@ function BlocoRecuperacao({
         {sugeridas.length > 0 ? (
           <Select
             label={texto.rotuloEscolha}
-            placeholder="Escolha a conta"
+            placeholder={placeholder}
             density="compact"
             options={opcoesDeConta(sugeridas)}
             value={contaId}
@@ -354,7 +501,7 @@ type ResultadoDoErro = {
  *  de 422 ("confira os dados") não diz nada sobre o que fazer com um ZIP
  *  protegido por senha, e "dados inválidos" num arquivo que só precisa de senha
  *  manda a pessoa procurar defeito onde não há. */
-function interpretarErro(error: unknown): ResultadoDoErro {
+function interpretarErro(error: unknown, textos: TextosDaOrigem): ResultadoDoErro {
   const so = (erros: ErrosDoPasso1): ResultadoDoErro => ({
     erros,
     pediuSenha: false,
@@ -393,9 +540,7 @@ function interpretarErro(error: unknown): ResultadoDoErro {
       // Sem um motivo legível (`unknown_document`, defesa), volta ao antigo:
       // manda trocar a conta, sem oferecer caminho que não dá para montar.
       if (!recuperacao) {
-        return so({
-          conta: 'Este arquivo não é desta conta. Escolha a conta a que ele pertence.',
-        })
+        return so({ conta: textos.naoEDaqui })
       }
       return { erros: {}, pediuSenha: false, recuperacao }
     }
@@ -423,13 +568,21 @@ function interpretarErro(error: unknown): ResultadoDoErro {
   // Conta arquivada como destino chega como 422 VALIDATION_FAILED com
   // `fields.accountId`, seguindo o padrão do resto da API.
   if (error.invalidFields.includes('accountId')) {
-    return so({ conta: 'Esta conta não pode receber importação. Escolha outra conta de destino.' })
+    return so({ conta: textos.naoRecebe })
   }
   if (error.status === 404) {
-    return so({ conta: 'Esta conta não existe mais. Escolha outra conta de destino.' })
+    return so({ conta: textos.naoExiste })
   }
 
   return so({ geral: FALHA_DE_ENVIO })
+}
+
+/** O lado a que o arquivo pertence, quando o servidor disse que é o outro.
+ *  `wrong_institution` não troca nada: o tipo do documento estava certo. */
+function origemDoArquivo(recuperacao: Recuperacao | null): OrigemDaImportacao | null {
+  if (recuperacao?.tipo === 'expected_credit_card') return 'fatura'
+  if (recuperacao?.tipo === 'expected_bank_account') return 'extrato'
+  return null
 }
 
 /** Lê o motivo estruturado que o backend mandou em `error.fields`. Motivo
@@ -461,15 +614,16 @@ function instituicaoConhecida(valor: string | undefined): Institution | null {
     : null
 }
 
-/** As contas que fazem sentido para o motivo, com a instituição detectada na
+/** As contas DO LADO que fazem sentido para o motivo, com a instituição detectada na
  *  frente — é o palpite mais provável de onde o arquivo pertence. */
 function contasSugeridas(recuperacao: Recuperacao, contas: readonly Account[]): Account[] {
-  const filtradas = contas.filter((conta) => {
-    if (recuperacao.tipo === 'expected_credit_card') return conta.kind === 'credit_card'
-    if (recuperacao.tipo === 'expected_bank_account') return conta.kind !== 'credit_card'
-    // wrong_institution: a conta certa é a da instituição do ARQUIVO.
-    return recuperacao.detectada === null || conta.institution === recuperacao.detectada
-  })
+  // wrong_institution: a conta certa é a da instituição do ARQUIVO.
+  const filtradas = contas.filter(
+    (conta) =>
+      recuperacao.tipo !== 'wrong_institution' ||
+      recuperacao.detectada === null ||
+      conta.institution === recuperacao.detectada,
+  )
 
   const alvo = instituicaoAlvo(recuperacao)
   if (alvo === null) return filtradas

@@ -1,26 +1,9 @@
-import type { CategoryKind, Transaction } from '@/api/types'
+import type { CategoryKind } from '@/api/types'
 import type { TipoDeLancamento } from '@/app/search'
-import { dataCompleta } from '@/lib/civil'
-import { formatarDinheiro } from '@/lib/money'
+import type { SujeitoDaSaida } from '@/components/AtalhoDeCategoria/AtalhoDeCategoria'
 
-/** O léxico de `/lancamentos` — o que a tela e os componentes da feature dizem
- *  sobre uma linha, escrito uma vez.
- *
- *  Mora fora da tela porque o atalho de categorização (docs/DESIGN.md, E2c (h))
- *  nomeia o botão da célula, a legenda do editor e o `<select>` com o MESMO
- *  rótulo que o botão de excluir já usava — e um componente importando de uma
- *  tela seria a dependência ao contrário. */
-
-/** Nome da linha para o leitor de tela: descrição, data e valor.
- *
- *  Nunca só "Excluir" ou "Sem categoria": numa tabela de 50 linhas, cinquenta
- *  botões com o mesmo nome deixam quem navega por lista de controles sem saber
- *  qual é qual — e aqui errar a linha apaga dinheiro. */
-export function rotuloDaLinha(linha: Transaction): string {
-  const descricao = linha.description.trim() || 'lançamento sem descrição'
-  const valor = formatarDinheiro(Math.abs(linha.amountCents))
-  return `${descricao}, ${dataCompleta(linha.occurredOn)}, ${valor}`
-}
+/** O léxico de `/lancamentos`, escrito uma vez. O nome da linha, que o cartão
+ *  também usa, é `rotuloDaLinha`, em `lib/transactions.ts`. */
 
 // ------------------------------------------- o filtro de tipo (E2d)
 
@@ -59,7 +42,7 @@ const PALAVRAS_DO_TIPO: Record<TipoDeLancamento | 'tudo', PalavrasDoTipo> = {
     singular: 'lançamento',
     plural: 'lançamentos',
     genero: 'm',
-    apoio: (mes) => `Tudo o que entrou e saiu em ${mes}.`,
+    apoio: (mes) => `Tudo o que entrou e saiu das contas em ${mes}.`,
     caption: (mes) => `Lançamentos de ${mes}, agrupados por dia`,
     vazio:
       'Traga o extrato do banco — o app confere o que já existe antes de importar qualquer coisa.',
@@ -69,7 +52,7 @@ const PALAVRAS_DO_TIPO: Record<TipoDeLancamento | 'tudo', PalavrasDoTipo> = {
     singular: 'receita',
     plural: 'receitas',
     genero: 'f',
-    apoio: (mes) => `O que entrou em ${mes}.`,
+    apoio: (mes) => `O que entrou nas contas em ${mes}.`,
     caption: (mes) => `Receitas de ${mes}, agrupadas por dia`,
     vazio:
       'O que entra por resgate de investimento está em Investimentos, e o que vem de outra conta sua é transferência.',
@@ -79,10 +62,21 @@ const PALAVRAS_DO_TIPO: Record<TipoDeLancamento | 'tudo', PalavrasDoTipo> = {
     singular: 'despesa',
     plural: 'despesas',
     genero: 'f',
-    apoio: (mes) => `O que saiu em ${mes}.`,
+    apoio: (mes) => `O que saiu das contas em ${mes}.`,
     caption: (mes) => `Despesas de ${mes}, agrupadas por dia`,
     vazio:
       'Aporte em investimento está em Investimentos, e o que foi para outra conta sua é transferência.',
+  },
+  // Contido em `despesas`: a mesma linha aparece nos dois filtros (spec 0011).
+  'pagamentos-de-fatura': {
+    rotulo: 'Pagamentos de fatura',
+    singular: 'pagamento de fatura',
+    plural: 'pagamentos de fatura',
+    genero: 'm',
+    apoio: (mes) => `O que saiu das contas para pagar a fatura do cartão em ${mes}.`,
+    caption: (mes) => `Pagamentos de fatura de ${mes}, agrupados por dia`,
+    vazio:
+      'O pagamento aparece aqui quando a saída da conta é registrada para o cartão, na importação ou em Reprocessar transferências.',
   },
   transferencias: {
     rotulo: 'Transferências',
@@ -111,11 +105,13 @@ export function palavrasDoTipo(tipo: TipoDeLancamento | undefined): PalavrasDoTi
 
 /** As opções do `<select>` **Tipo**, na ordem da faixa que elas filtram:
  *  `Entrou` vem antes de `Saiu`, e por isso Receitas vem antes de Despesas —
- *  apesar de `/relatorios/categorias` abrir em Despesas. "Tudo" não está aqui:
- *  é o `placeholder`, que é a ausência da chave na URL. */
+ *  apesar de `/relatorios/categorias` abrir em Despesas. Pagamentos de fatura
+ *  vem logo depois de Despesas porque está contido nela (spec 0011). "Tudo" não
+ *  está aqui: é o `placeholder`, que é a ausência da chave na URL. */
 export const OPCOES_DE_TIPO: readonly { value: TipoDeLancamento; label: string }[] = [
   { value: 'receitas', label: PALAVRAS_DO_TIPO.receitas.rotulo },
   { value: 'despesas', label: PALAVRAS_DO_TIPO.despesas.rotulo },
+  { value: 'pagamentos-de-fatura', label: PALAVRAS_DO_TIPO['pagamentos-de-fatura'].rotulo },
   { value: 'transferencias', label: PALAVRAS_DO_TIPO.transferencias.rotulo },
   { value: 'investimentos', label: PALAVRAS_DO_TIPO.investimentos.rotulo },
 ]
@@ -206,12 +202,12 @@ export function tituloTudoCategorizado(tipo: TipoDeLancamento | undefined, mes: 
  *  levar um aporte para uma categoria de despesa — ou um resgate para uma de
  *  receita — também tira a linha da lista. É o mesmo molde, com o mesmo
  *  motivo; por isso ele continua sendo **um só**, sem parâmetro de modo.
- *  `transferencias` não aparece porque lá o editor não abre: perna de
- *  transferência não tem categoria por desenho. */
+ *  `transferencias` e `pagamentos-de-fatura` não aparecem porque lá o editor não
+ *  abre: nenhum dos dois tem categoria por desenho. */
 export function fraseDaLinhaQueSaiu(
   tipo: TipoDeLancamento | undefined,
   natureza: CategoryKind,
-  sujeito: 'Ele' | 'Este lançamento',
+  sujeito: SujeitoDaSaida,
 ): string {
   const movimento =
     tipo === 'despesas' && natureza === 'investment'

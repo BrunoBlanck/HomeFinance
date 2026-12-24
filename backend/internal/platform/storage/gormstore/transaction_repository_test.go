@@ -40,13 +40,13 @@ func TestLancamentoDeOutraCasaNaoApareceEmNenhumaConsulta(t *testing.T) {
 		require.ErrorIs(t, err, transaction.ErrNotFound)
 
 		// 2) Listagem.
-		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{CompetenceMonth: "2026-02"})
+		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 		require.Len(t, lista, 1)
 		assert.EqualValues(t, 30_00, lista[0].AmountCents)
 
 		// 3) Resumo — aqui o vazamento viraria DINHEIRO no total do mês.
-		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: "2026-02"})
+		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 		assert.EqualValues(t, 30_00, resumo.ExpenseCents, "a despesa da vizinha não pode entrar no meu mês")
 		assert.EqualValues(t, 1, resumo.Count)
@@ -113,7 +113,7 @@ func TestCursorNaoVazaLancamentoDeOutraCasa(t *testing.T) {
 		}
 
 		var vistos []transaction.Transaction
-		filtro := transaction.ListFilter{CompetenceMonth: "2026-02", Limit: 2}
+		filtro := transaction.ListFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02", Limit: 2}
 		for range 5 { // teto de segurança: a lista tem 3 linhas, 5 páginas bastam
 			pagina, err := s.transactions.List(ctx, minha.ID, filtro)
 			require.NoError(t, err)
@@ -272,7 +272,7 @@ func TestSummarySeparaTransferenciaESemCategoria(t *testing.T) {
 			Kind: transaction.KindTransferIn, AmountCents: 800_00, TransferGroupID: &grupo,
 		})
 
-		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: "2026-02"})
+		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 
 		assert.EqualValues(t, 5_000_00, resumo.IncomeCents)
@@ -284,6 +284,7 @@ func TestSummarySeparaTransferenciaESemCategoria(t *testing.T) {
 
 		// Filtrar por conta aperta a mesma janela.
 		porConta, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: "2026-02", AccountID: poupanca.ID,
 		})
 		require.NoError(t, err)
@@ -416,7 +417,7 @@ func TestCreateBatchRecusaLoteInvalidoAntesDeTocarNoBanco(t *testing.T) {
 			transaction.ErrIncomplete)
 
 		// Nenhuma das recusas pode ter gravado nada: o lote é tudo ou nada.
-		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{})
+		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{Scope: transaction.ScopeLedger})
 		require.NoError(t, err)
 		assert.Empty(t, lista)
 	})
@@ -448,7 +449,7 @@ func TestCreateBatchGravaLoteGrandeEmFatias(t *testing.T) {
 		}
 		require.NoError(t, s.transactions.CreateBatch(ctx, minha.ID, lote))
 
-		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: "2026-02"})
+		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 		assert.EqualValues(t, 70, resumo.Count)
 		assert.EqualValues(t, 248_500, resumo.ExpenseCents, "soma de 100..7000 em centavos")
@@ -472,15 +473,15 @@ func TestCaixaECompetenciaSaoColunasDiferentes(t *testing.T) {
 			OccurredOn: civil.MustNew(2026, 1, 28), CompetenceMonth: "2026-02", AmountCents: 90_00,
 		})
 
-		emFevereiro, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: "2026-02"})
+		emFevereiro, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 		assert.EqualValues(t, 90_00, emFevereiro.ExpenseCents, "a compra de cartão aparece no mês da fatura")
 
-		emJaneiro, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: "2026-01"})
+		emJaneiro, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-01"})
 		require.NoError(t, err)
 		assert.EqualValues(t, 0, emJaneiro.ExpenseCents)
 
-		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{CompetenceMonth: "2026-02"})
+		lista, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-02"})
 		require.NoError(t, err)
 		require.Len(t, lista, 1)
 		assert.Equal(t, "2026-01-28", lista[0].OccurredOn.String(), "a data de caixa continua sendo a da compra")

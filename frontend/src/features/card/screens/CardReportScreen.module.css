@@ -1,0 +1,111 @@
+@layer components {
+  .pagina {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    max-inline-size: 62rem;
+  }
+
+  /* Sem espaço para os dois, o botão desce para baixo do apoio. */
+  .cabecalho {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+  }
+
+  .titulo {
+    font-family: var(--font-display);
+    font-size: var(--text-28);
+    font-weight: 600;
+    color: var(--ink);
+
+    &:focus {
+      outline: none;
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: var(--focus-offset);
+    }
+  }
+
+  .apoio {
+    margin-block-start: var(--space-1);
+    font-size: var(--text-15);
+    color: var(--ink-muted);
+  }
+
+  .faixa {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    flex-wrap: wrap;
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--text-13);
+    background-color: var(--surface-sunken);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .resumo {
+    color: var(--ink-muted);
+  }
+
+  /* O vazio apaga no refetch como o quadro cheio apaga no CategoryBreakdown. */
+  .quadroVazio {
+    transition: opacity var(--motion-base) var(--ease);
+
+    &[data-atualizando] {
+      opacity: 0.6;
+    }
+  }
+
+  .creditos {
+    padding: var(--space-3) var(--space-4);
+    border-block-start: 1px solid var(--border);
+  }
+
+  /* `baseline`: o texto quebra à esquerda e o valor fica na primeira linha. */
+  .linha {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-4);
+    font-size: var(--text-15);
+  }
+
+  .termo {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+    color: var(--ink-muted);
+  }
+
+  .motivo {
+    font-size: var(--text-13);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .valor {
+    flex: none;
+  }
+
+  @media (max-width: 40rem) {
+    .creditos {
+      padding-inline: var(--space-3);
+    }
+
+    .faixa {
+      padding-inline: var(--space-3);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .quadroVazio {
+      transition: none;
+    }
+  }
+}

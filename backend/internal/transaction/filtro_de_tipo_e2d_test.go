@@ -375,7 +375,7 @@ func TestListHandlerRecusaKindGroupForaDaAllowlistSemEcoar(t *testing.T) {
 			require.Contains(t, campos, "kindGroup")
 
 			// A mensagem cita a ALLOWLIST...
-			for _, aceito := range []string{"income", "expense", "transfer", "investment"} {
+			for _, aceito := range []string{"income", "expense", "card_payment", "transfer", "investment"} {
 				assert.Contains(t, campos["kindGroup"], aceito)
 			}
 			// ...e nunca o valor recebido, nem na resposta nem no log.
@@ -461,11 +461,11 @@ func TestListHandlerTrataKindGroupVazioComoTudo(t *testing.T) {
 
 // O caminho feliz pelo HTTP, com o contrato conferido: o recorte responde 200
 // e o corpo continua sendo um TransactionList completo.
-func TestListHandlerAceitaOsQuatroGruposEMantemOContrato(t *testing.T) {
+func TestListHandlerAceitaOsCincoGruposEMantemOContrato(t *testing.T) {
 	t.Parallel()
 
 	schemas := schemasDoContrato(t)
-	for _, grupo := range []string{"income", "expense", "transfer", "investment"} {
+	for _, grupo := range []string{"income", "expense", "card_payment", "transfer", "investment"} {
 		t.Run(grupo, func(t *testing.T) {
 			t.Parallel()
 			amb := novoHTTPAmbiente(t)
@@ -557,7 +557,7 @@ func TestContratoPublicaOFiltroDeTipoIgualAAllowlistDoDominio(t *testing.T) {
 
 	esquema, ok := doc.Components.Schemas["TransactionKindGroup"]
 	require.True(t, ok, "o schema TransactionKindGroup precisa existir na spec")
-	assert.Equal(t, []string{"income", "expense", "transfer", "investment"}, esquema.Enum)
+	assert.Equal(t, []string{"income", "expense", "card_payment", "transfer", "investment"}, esquema.Enum)
 
 	// Todo valor do enum passa na allowlist do domínio...
 	for _, v := range esquema.Enum {

@@ -61,10 +61,11 @@ const (
 	// e citar qual lançamento mudou seria vazar o estado de outra requisição.
 	CodeConflict = "CONFLICT"
 
-	// Os SEIS códigos da importação (HTTP 422 — §5.4 da spec 0004).
+	// Os SETE códigos da importação (HTTP 422 — §5.4 da spec 0004; o sétimo é da
+	// spec 0011 §15).
 	//
 	// Cada um existe porque mapeia para UMA AÇÃO DIFERENTE DA INTERFACE, e é
-	// essa correspondência — nada mais — que justifica seis códigos em vez de
+	// essa correspondência — nada mais — que justifica sete códigos em vez de
 	// um. Colapsá-los em VALIDATION_FAILED obrigaria o frontend a interpretar
 	// texto em português, que é exatamente o que a D4 da spec 0003 recusou.
 	// Quem for "simplificar" isto depois: a tabela abaixo é o motivo.
@@ -75,12 +76,16 @@ const (
 	//	FORMAT_AMBIGUOUS   -> a tela mostra um SELETOR (fields.format)
 	//	TARGET_MISMATCH    -> a tela manda TROCAR A CONTA de destino
 	//	FILE_REJECTED      -> a tela EXPLICA QUAL LIMITE estourou (fields)
+	//	TRANSFER_ALREADY_RECORDED -> a tela MARCA AS LINHAS (fields) e oferece
+	//	                      pular ou registrar mesmo assim
 	CodeImportPasswordRequired = "IMPORT_PASSWORD_REQUIRED"
 	CodeImportPasswordInvalid  = "IMPORT_PASSWORD_INVALID"
 	CodeImportFormatUnknown    = "IMPORT_FORMAT_UNKNOWN"
 	CodeImportFormatAmbiguous  = "IMPORT_FORMAT_AMBIGUOUS"
 	CodeImportTargetMismatch   = "IMPORT_TARGET_MISMATCH"
 	CodeImportFileRejected     = "IMPORT_FILE_REJECTED"
+
+	CodeImportTransferAlreadyRecorded = "IMPORT_TRANSFER_ALREADY_RECORDED"
 )
 
 // Mensagens genéricas em pt-BR. São constantes para que dois caminhos de erro
@@ -119,6 +124,8 @@ const (
 	MsgImportFormatAmbiguous  = "Mais de um formato reconheceu este arquivo. Escolha qual usar."
 	MsgImportTargetMismatch   = "Este arquivo não corresponde à conta escolhida."
 	MsgImportFileRejected     = "Não consegui aceitar este arquivo."
+
+	MsgImportTransferAlreadyRecorded = "A outra conta já tem este lançamento. Nada foi importado."
 )
 
 const contentTypeJSON = "application/json; charset=utf-8"

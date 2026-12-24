@@ -58,19 +58,13 @@ describe('validarBusca', () => {
   })
 
   describe('natureza (/relatorios/categorias)', () => {
-    it('deixa passar as quatro palavras da allowlist', () => {
+    it('deixa passar as duas palavras da allowlist', () => {
       expect(validarBusca({ natureza: 'despesas' })).toEqual({ natureza: 'despesas' })
-      expect(validarBusca({ natureza: 'despesas-credito' })).toEqual({
-        natureza: 'despesas-credito',
-      })
-      expect(validarBusca({ natureza: 'despesas-debito' })).toEqual({
-        natureza: 'despesas-debito',
-      })
       expect(validarBusca({ natureza: 'receitas' })).toEqual({ natureza: 'receitas' })
     })
 
     it('a ordem da allowlist é a ordem do seletor da tela', () => {
-      expect(NATUREZAS).toEqual(['despesas', 'despesas-credito', 'despesas-debito', 'receitas'])
+      expect(NATUREZAS).toEqual(['despesas', 'receitas'])
     })
 
     it('descarta qualquer outra coisa — a tela cai em despesas', () => {
@@ -86,32 +80,20 @@ describe('validarBusca', () => {
       expect(validarBusca({ natureza: '' })).toEqual({})
     })
 
-    it('descarta as formas quase certas dos recortes de conta (ADR-032)', () => {
-      // O valor da API na URL é o erro de quem copia o parâmetro errado — e
-      // `accountGroup=credit` só nasce da TRADUÇÃO da tela, nunca da URL.
+    it('os recortes de crédito e débito deixaram de existir (spec 0011)', () => {
+      expect(validarBusca({ natureza: 'despesas-credito' })).toEqual({})
+      expect(validarBusca({ natureza: 'despesas-debito' })).toEqual({})
       expect(validarBusca({ natureza: 'credit' })).toEqual({})
-      expect(validarBusca({ natureza: 'debit' })).toEqual({})
-      // Caixa, separador e espaço sobrando são outros valores.
-      expect(validarBusca({ natureza: 'Despesas-Credito' })).toEqual({})
-      expect(validarBusca({ natureza: 'despesas_credito' })).toEqual({})
-      expect(validarBusca({ natureza: 'despesas-credito ' })).toEqual({})
-      expect(validarBusca({ natureza: ' despesas-debito' })).toEqual({})
-      // `?natureza=despesas-credito&natureza=receitas` colado à mão chega como
-      // array e some INTEIRO — é o que garante que a tela nunca produz
-      // `accountGroup` duas vezes na query (400 no servidor).
-      expect(validarBusca({ natureza: ['despesas-credito'] })).toEqual({})
-      expect(validarBusca({ natureza: ['despesas-credito', 'receitas'] })).toEqual({})
+      expect(validarBusca({ natureza: ['despesas', 'receitas'] })).toEqual({})
     })
 
     it('naturezaValida é a mesma allowlist, exposta para o <select> da tela', () => {
       expect(naturezaValida('despesas')).toBe('despesas')
-      expect(naturezaValida('despesas-credito')).toBe('despesas-credito')
-      expect(naturezaValida('despesas-debito')).toBe('despesas-debito')
       expect(naturezaValida('receitas')).toBe('receitas')
-      expect(naturezaValida('credit')).toBeUndefined()
+      expect(naturezaValida('despesas-credito')).toBeUndefined()
       expect(naturezaValida('')).toBeUndefined()
       expect(naturezaValida(undefined)).toBeUndefined()
-      expect(naturezaValida(['despesas-credito'])).toBeUndefined()
+      expect(naturezaValida(['despesas'])).toBeUndefined()
     })
 
     it('convive com o mês, sem apagar um ao outro', () => {
@@ -123,9 +105,12 @@ describe('validarBusca', () => {
   })
 
   describe('tipo (/lancamentos, E2d)', () => {
-    it('deixa passar as quatro palavras da allowlist', () => {
+    it('deixa passar as cinco palavras da allowlist', () => {
       expect(validarBusca({ tipo: 'receitas' })).toEqual({ tipo: 'receitas' })
       expect(validarBusca({ tipo: 'despesas' })).toEqual({ tipo: 'despesas' })
+      expect(validarBusca({ tipo: 'pagamentos-de-fatura' })).toEqual({
+        tipo: 'pagamentos-de-fatura',
+      })
       expect(validarBusca({ tipo: 'transferencias' })).toEqual({ tipo: 'transferencias' })
       expect(validarBusca({ tipo: 'investimentos' })).toEqual({ tipo: 'investimentos' })
     })
@@ -138,6 +123,7 @@ describe('validarBusca', () => {
       expect(validarBusca({ tipo: 'expense' })).toEqual({})
       expect(validarBusca({ tipo: 'income' })).toEqual({})
       expect(validarBusca({ tipo: 'transfer' })).toEqual({})
+      expect(validarBusca({ tipo: 'card_payment' })).toEqual({})
       expect(validarBusca({ tipo: 'investment' })).toEqual({})
       // Caixa diferente é outro valor.
       expect(validarBusca({ tipo: 'Despesas' })).toEqual({})
@@ -171,6 +157,18 @@ describe('validarBusca', () => {
         tipo: 'receitas',
         semCategoria: 1,
       })
+    })
+
+    it('sob pagamentos de fatura, categoria e semCategoria somem — o tipo vence', () => {
+      const esperada = { mes: '2026-09', tipo: 'pagamentos-de-fatura' as const }
+      expect(validarBusca({ ...esperada, categoria: UUID })).toEqual(esperada)
+      expect(validarBusca({ ...esperada, semCategoria: 1 })).toEqual(esperada)
+      // E do outro lado do portão, para a tela não escrever o que a leitura apaga.
+      expect(
+        aplicarNaBusca({ mes: '2026-09', categoria: UUID }, { tipo: 'pagamentos-de-fatura' }),
+      ).toEqual(esperada)
+      expect(aplicarNaBusca(esperada, { categoria: UUID })).toEqual(esperada)
+      expect(aplicarNaBusca(esperada, { semCategoria: 1 })).toEqual(esperada)
     })
 
     it('o tipo inválido não protege o semCategoria — a chave descartada não filtra', () => {
@@ -297,27 +295,6 @@ describe('aplicarNaBusca', () => {
     // Despesas é o padrão: a URL canônica não a escreve.
     const proxima = aplicarNaBusca(
       { mes: '2026-09', natureza: 'receitas' },
-      { natureza: undefined },
-    )
-    expect(proxima).toEqual({ mes: '2026-09' })
-    expect('natureza' in proxima).toBe(false)
-  })
-
-  it('os recortes de conta entram e saem da URL como as outras naturezas', () => {
-    expect(aplicarNaBusca({ mes: '2026-09' }, { natureza: 'despesas-credito' })).toEqual({
-      mes: '2026-09',
-      natureza: 'despesas-credito',
-    })
-    expect(
-      aplicarNaBusca(
-        { mes: '2026-09', natureza: 'despesas-credito' },
-        { natureza: 'despesas-debito' },
-      ),
-    ).toEqual({ mes: '2026-09', natureza: 'despesas-debito' })
-    // Voltar para Despesas (todas as contas) apaga a chave, sem deixar
-    // `?natureza=` vazio.
-    const proxima = aplicarNaBusca(
-      { mes: '2026-09', natureza: 'despesas-debito' },
       { natureza: undefined },
     )
     expect(proxima).toEqual({ mes: '2026-09' })

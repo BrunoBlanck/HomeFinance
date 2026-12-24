@@ -147,8 +147,8 @@ async function importarExtrato(
   await expect(
     page.getByRole('heading', { level: 1, name: 'Importar extrato ou fatura' }),
   ).toBeVisible()
-  await page.getByLabel('Conta de destino').selectOption({ label: conta })
-  await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+  await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: conta })
+  await page.getByLabel('Arquivo do extrato').setInputFiles({
     name: nome,
     mimeType: 'text/csv',
     buffer: extratoCSV(linhas),
@@ -636,8 +636,8 @@ ${erro.stack ?? ''}`)
     page,
   }) => {
     await page.goto('/importar')
-    await page.getByLabel('Conta de destino').selectOption({ label: CONTA_Q })
-    await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+    await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: CONTA_Q })
+    await page.getByLabel('Arquivo do extrato').setInputFiles({
       name: 'quorbix-de-novo.csv',
       mimeType: 'text/csv',
       buffer: extratoCSV(EXTRATO_Q),

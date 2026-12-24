@@ -13,7 +13,8 @@ import (
 	"github.com/brunorblanck/homefinance/backend/internal/textmatch"
 )
 
-// POST /transactions/auto-categorize (spec 0005 §4.3, ADR-026h).
+// POST /transactions/auto-categorize (spec 0005 §4.3, ADR-026h) e a rota irmã do
+// cartão, POST /card/transactions/auto-categorize (spec 0011).
 //
 // A regra que este arquivo sustenta, em uma frase: o servidor só grava onde
 // `category_id IS NULL`, só em receita e despesa, só na casa do token, e só
@@ -207,8 +208,15 @@ func erroDeParada(motivo error, etapa string) error {
 	return fmt.Errorf("varredura do mês interrompida: %s: %w", etapa, motivo)
 }
 
-// AutoCategorize aplica as palavras-chave da casa aos lançamentos sem
-// categoria do mês.
+// AutoCategorize aplica as palavras-chave da casa à MOVIMENTAÇÃO sem categoria
+// do mês. A irmã do cartão é AutoCategorizeCard. O lado é do método, e não um
+// campo do pedido: nada vindo do cliente o escolhe.
+func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategorizeInput) (AutoCategorizeView, error) {
+	return s.autoCategorizar(ctx, ator, in, ScopeLedger)
+}
+
+// autoCategorizar aplica as palavras-chave da casa aos lançamentos sem
+// categoria do mês, de UM lado.
 //
 // DryRun: calcula e devolve a prévia; NADA é escrito nem auditado.
 //
@@ -269,7 +277,9 @@ func erroDeParada(motivo error, etapa string) error {
 //
 // Idempotente por construção: a segunda execução não encontra
 // `category_id IS NULL` para as mesmas linhas, e Categorized volta 0.
-func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategorizeInput) (AutoCategorizeView, error) {
+//
+// O lado decide só QUAIS linhas são lidas; todo o resto é a mesma regra.
+func (s *Service) autoCategorizar(ctx context.Context, ator Actor, in AutoCategorizeInput, lado AccountScope) (AutoCategorizeView, error) {
 	householdID := ator.HouseholdID
 	if householdID == "" {
 		return AutoCategorizeView{}, ErrNotFound
@@ -283,7 +293,7 @@ func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategor
 		return AutoCategorizeView{}, errors.New("classificador de palavras-chave não configurado")
 	}
 
-	plano, err := s.planejarComPrazo(ctx, householdID, in.Month)
+	plano, err := s.planejarComPrazo(ctx, householdID, in.Month, lado)
 	if err != nil {
 		return AutoCategorizeView{}, err
 	}
@@ -375,7 +385,7 @@ func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategor
 		// Uma entrada por execução real, com o MÊS como entidade — sem
 		// descrição, sem contagem, sem valor (emenda §10.5 da spec 0005).
 		// Dentro da transação: se o rastro não couber, a escrita não vale.
-		return s.registrarEm(ctx, ator, audit.ActionTransactionAutoCategorized, audit.EntityTransactionMonth, in.Month)
+		return s.registrarEm(ctx, ator, acaoDeAutoCategorizar(lado), audit.EntityTransactionMonth, in.Month)
 	})
 	if err != nil {
 		return AutoCategorizeView{}, err
@@ -393,6 +403,14 @@ func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategor
 	}, nil
 }
 
+// acaoDeAutoCategorizar é a ação de auditoria de cada lado (spec 0011).
+func acaoDeAutoCategorizar(lado AccountScope) string {
+	if lado == ScopeCard {
+		return audit.ActionTransactionCardAutoCategorized
+	}
+	return audit.ActionTransactionAutoCategorized
+}
+
 // A qualificação do destino NÃO mora mais aqui: ela é
 // category.DestinoAindaQualifica, junto de category.LiveState, que é o dado que
 // ela lê. Estava escrita em duas cópias — uma nesta rota, outra no
@@ -405,17 +423,17 @@ func (s *Service) AutoCategorize(ctx context.Context, ator Actor, in AutoCategor
 // planejarComPrazo é planejarCategorizacao com o prazo próprio da rota. O
 // cancel corre ANTES de qualquer escrita: o prazo é do cálculo, não da
 // transação.
-func (s *Service) planejarComPrazo(ctx context.Context, householdID, month string) (*planoDeCategorizacao, error) {
+func (s *Service) planejarComPrazo(ctx context.Context, householdID, month string, lado AccountScope) (*planoDeCategorizacao, error) {
 	ctx, cancel := s.ctxDoPlano(ctx)
 	defer cancel()
-	return s.planejarCategorizacao(ctx, householdID, month)
+	return s.planejarCategorizacao(ctx, householdID, month, lado)
 }
 
 // planejarCategorizacao faz o recálculo: carrega o conjunto de palavras-chave
 // da casa (4 consultas, só donas ATIVAS — classify.Load), lê as linhas sem
 // categoria do mês (1 consulta, teto + 1) e pontua cada uma contra o matcher
 // da natureza do seu kind. Nenhuma consulta por linha.
-func (s *Service) planejarCategorizacao(ctx context.Context, householdID, month string) (*planoDeCategorizacao, error) {
+func (s *Service) planejarCategorizacao(ctx context.Context, householdID, month string, lado AccountScope) (*planoDeCategorizacao, error) {
 	// Parada voluntária de ABERTURA: com o orçamento já no vermelho, nem a
 	// primeira consulta sai. Sem ela, um contexto que chega vencido faria a
 	// carga das palavras-chave falhar pelo DRIVER — e falha de driver sob
@@ -430,7 +448,7 @@ func (s *Service) planejarCategorizacao(ctx context.Context, householdID, month 
 		return nil, fmt.Errorf("carregando palavras-chave da casa: %w", err)
 	}
 
-	linhas, err := s.repo.ListUncategorized(ctx, householdID, month, MaxAutoCategorizeRows+1)
+	linhas, err := s.repo.ListUncategorized(ctx, householdID, month, lado, MaxAutoCategorizeRows+1)
 	if err != nil {
 		return nil, fmt.Errorf("listando lançamentos sem categoria: %w", err)
 	}

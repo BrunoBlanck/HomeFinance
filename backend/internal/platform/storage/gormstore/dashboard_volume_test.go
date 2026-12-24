@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/civil"
+	"github.com/brunorblanck/homefinance/backend/internal/dashboard"
 	"github.com/brunorblanck/homefinance/backend/internal/textnorm"
 	"github.com/brunorblanck/homefinance/backend/internal/transaction"
 	"github.com/stretchr/testify/assert"
@@ -16,8 +16,8 @@ import (
 
 // Volume (critério 17 da spec 0008): o painel de um mês pesado — 10.000
 // lançamentos vivos, 200 categorias marcadas e as contas da casa no teto —
-// sai em UMA consulta, com a saída limitada pelo DOMÍNIO (≤ 2 ×
-// account.MaxPerHousehold linhas) e não pelo volume.
+// sai em UMA consulta, com a saída limitada pelo DOMÍNIO (≤ 3 fluxos) e não
+// pelo volume.
 //
 // É o teste que pega um N+1 antes do usuário: a home é a rota mais chamada do
 // app, e nada aqui pode crescer com o número de lançamentos. O tempo é MEDIDO
@@ -36,10 +36,7 @@ func TestPainelEmVolumeEhUmaConsultaSo(t *testing.T) {
 		minha, alheia := s.duasCasas(t, ctx)
 		contaAlheia := s.makeAccount(t, ctx, alheia.ID, "Alheia")
 
-		// --- as contas da casa: 10, sendo 3 cartões -------------------------
-		//
-		// A saída da agregação é uma linha por (kind, conta), então o número de
-		// CONTAS é o que a limita — nunca o de lançamentos.
+		// --- as contas da casa: 10, sendo 4 cartões -------------------------
 		const nContas = 10
 		contas := make([]string, 0, nContas)
 		for i := range nContas {
@@ -78,20 +75,17 @@ func TestPainelEmVolumeEhUmaConsultaSo(t *testing.T) {
 		const nVivos = 10_000
 		set := civil.MustNew(2026, 9, 10)
 
-		esperado := map[[2]string]*[4]int64{} // (kind, conta) → cnt, total, markedCnt, markedTotal
-		anotar := func(kind, conta string, cents int64, marcada bool) {
-			chave := [2]string{kind, conta}
-			linha, ok := esperado[chave]
-			if !ok {
-				linha = &[4]int64{}
-				esperado[chave] = linha
-			}
-			linha[0]++
-			linha[1] += cents
+		esperado := map[string]dashboard.FlowTotals{}
+		anotar := func(fluxo string, cents int64, marcada bool) {
+			linha := esperado[fluxo]
+			linha.Flow = fluxo
+			linha.Count++
+			linha.TotalCents += cents
 			if marcada {
-				linha[2]++
-				linha[3] += cents
+				linha.MarkedCount++
+				linha.MarkedTotalCents += cents
 			}
+			esperado[fluxo] = linha
 		}
 
 		lote := make([]transaction.Transaction, 0, 500)
@@ -151,7 +145,9 @@ func TestPainelEmVolumeEhUmaConsultaSo(t *testing.T) {
 				marcada = i%len(todas) < nMarcadas
 			}
 
-			anotar(kind, conta, cents, marcada)
+			if (i%len(contas))%3 != 0 { // os múltiplos de 3 são cartões
+				anotar(kind, cents, marcada)
+			}
 			novo(minha.ID, conta, categoria, kind, cents, "2026-09", nil)
 		}
 		enviar()
@@ -163,11 +159,17 @@ func TestPainelEmVolumeEhUmaConsultaSo(t *testing.T) {
 			novo(minha.ID, conta, &id, transaction.KindExpense, 1_000_000, "2026-10", nil) // outro mês
 			novo(alheia.ID, contaAlheia.ID, nil, transaction.KindExpense, 3_000_000, "2026-09", nil)
 
-			// Transferência interna: as duas pernas, no mês, na casa certa —
-			// e nenhuma delas pode ser lida (ADR-016).
+			// Cartão → conta: não é pagamento, e nenhuma perna é lida (ADR-016).
 			grupo := s.nextID("tg")
 			novo(minha.ID, contas[0], nil, transaction.KindTransferOut, 5_000_000, "2026-09", &grupo)
 			novo(minha.ID, contas[1], nil, transaction.KindTransferIn, 5_000_000, "2026-09", &grupo)
+
+			// Conta → cartão, com a perna do cartão na competência da fatura
+			// seguinte: a da conta é pagamento de fatura.
+			pagamento := s.nextID("tg")
+			novo(minha.ID, contas[2], nil, transaction.KindTransferOut, 7_000, "2026-09", &pagamento)
+			novo(minha.ID, contas[3], nil, transaction.KindTransferIn, 7_000, "2026-10", &pagamento)
+			anotar(transaction.FlowCardPayment, 7_000, false)
 		}
 		enviar()
 
@@ -185,37 +187,17 @@ func TestPainelEmVolumeEhUmaConsultaSo(t *testing.T) {
 		// --- a medição -------------------------------------------------------
 		contador := instrumentarConsultas(t, s)
 		inicio := time.Now()
-		rows, err := s.transactions.SumMonthByKindAndAccount(ctx, minha.ID, "2026-09", marcadas)
+		rows, err := s.transactions.SumMonthByFlow(ctx, minha.ID, "2026-09", marcadas)
 		decorrido := time.Since(inicio)
 		require.NoError(t, err)
 
 		assert.Equal(t, int64(1), contador.n.Load(),
 			"a agregação do painel é UMA consulta — qualquer número maior é N+1 na rota mais chamada do app")
-		assert.LessOrEqual(t, len(rows), 2*account.MaxPerHousehold,
-			"a saída é limitada pelo domínio (2 kinds × contas da casa), nunca pelo volume")
+		assert.Equal(t, esperado, porFluxo(t, rows),
+			"sem cartão, sem o outro mês, sem a outra casa, sem os excluídos e sem transferência comum")
 
-		// --- conferência linha a linha ---------------------------------------
-		require.Len(t, rows, len(esperado), "uma linha por (kind, conta) com movimento no mês")
-		var total, cnt, marcado int64
-		for _, r := range rows {
-			linha, ok := esperado[[2]string{r.Kind, r.AccountID}]
-			require.Truef(t, ok, "linha inesperada: %+v", r)
-			assert.Equalf(t, linha[0], r.Count, "contagem de (%s, %s)", r.Kind, r.AccountID)
-			assert.Equalf(t, linha[1], r.TotalCents, "total de (%s, %s)", r.Kind, r.AccountID)
-			assert.Equalf(t, linha[2], r.MarkedCount, "contagem marcada de (%s, %s)", r.Kind, r.AccountID)
-			assert.Equalf(t, linha[3], r.MarkedTotalCents, "marcado de (%s, %s)", r.Kind, r.AccountID)
-			assert.LessOrEqualf(t, r.MarkedTotalCents, r.TotalCents,
-				"0 ≤ marcado ≤ total, a desigualdade que o serviço verifica: %+v", r)
-			total += r.TotalCents
-			cnt += r.Count
-			marcado += r.MarkedTotalCents
-		}
-		assert.EqualValues(t, nVivos, cnt,
-			"sem o outro mês, sem a outra casa, sem os excluídos e sem NENHUMA perna de transferência")
-
-		t.Logf("%s: %d lançamentos vivos, %d contas, %d categorias marcadas → %d linhas, %d consulta(s), %s "+
-			"(total %d centavos, marcado %d)",
-			s.backendName, nVivos, len(contas), len(marcadas), len(rows), contador.n.Load(), decorrido, total, marcado)
+		t.Logf("%s: %d lançamentos vivos, %d contas, %d categorias marcadas → %d linhas, %d consulta(s), %s",
+			s.backendName, nVivos, len(contas), len(marcadas), len(rows), contador.n.Load(), decorrido)
 		assert.Less(t, decorrido, 5*time.Second, "a agregação indexada não pode levar segundos")
 	})
 }

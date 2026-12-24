@@ -56,7 +56,7 @@ func TestListUncategorizedSoDevolveReceitaEDespesaVivaSemCategoriaDaCasa(t *test
 			Description: "Da vizinha", OccurredOn: civil.MustNew(2026, 8, 10),
 		})
 
-		linhas, err := s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", 100)
+		linhas, err := s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", transaction.ScopeLedger, 100)
 		require.NoError(t, err)
 		require.Len(t, linhas, 2)
 		// Ordem constante: (occurred_on, id) ascendente.
@@ -67,20 +67,20 @@ func TestListUncategorizedSoDevolveReceitaEDespesaVivaSemCategoriaDaCasa(t *test
 		assert.Equal(t, "supermercado extra", linhas[1].DescriptionNorm)
 
 		// O limite corta; é como o serviço descobre que passou do teto.
-		umaSo, err := s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", 1)
+		umaSo, err := s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", transaction.ScopeLedger, 1)
 		require.NoError(t, err)
 		assert.Len(t, umaSo, 1)
 
 		// Casa vizinha: nada meu aparece.
-		daVizinha, err := s.transactions.ListUncategorized(ctx, alheia.ID, "2026-08", 100)
+		daVizinha, err := s.transactions.ListUncategorized(ctx, alheia.ID, "2026-08", transaction.ScopeLedger, 100)
 		require.NoError(t, err)
 		require.Len(t, daVizinha, 1)
 		assert.Equal(t, "Da vizinha", daVizinha[0].Description)
 
 		// Mês vazio e limite inválido são erro, nunca varredura.
-		_, err = s.transactions.ListUncategorized(ctx, minha.ID, "", 100)
+		_, err = s.transactions.ListUncategorized(ctx, minha.ID, "", transaction.ScopeLedger, 100)
 		assert.Error(t, err)
-		_, err = s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", 0)
+		_, err = s.transactions.ListUncategorized(ctx, minha.ID, "2026-08", transaction.ScopeLedger, 0)
 		assert.Error(t, err)
 	})
 }

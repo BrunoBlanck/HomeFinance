@@ -219,11 +219,10 @@ func run() error {
 	)
 
 	// Relatórios (ADR-027): leitura pura sobre os repositórios de lançamento
-	// (agregação no banco), de categoria (a árvore, dobrada em Go) e de conta
-	// (o recorte crédito/débito, ADR-032 — resolvido em Go sobre as contas da
-	// casa, sem id de conta no SQL). Sem UnitOfWork e sem auditoria — não há
-	// escrita.
-	reportSvc := report.NewService(txRepo, categoryRepo, accountRepo, lg)
+	// (agregação no banco) e de categoria (a árvore, dobrada em Go). A separação
+	// entre movimentação e cartão é predicado do SQL (ADR-037), então o serviço
+	// não lê contas. Sem UnitOfWork e sem auditoria — não há escrita.
+	reportSvc := report.NewService(txRepo, categoryRepo, lg)
 
 	// Investimentos (ADR-029): como o relatório, é CONSUMIDOR de lançamento,
 	// categoria e conta — mas, diferente dele, ESCREVE: o `detect` marca em
@@ -237,10 +236,10 @@ func run() error {
 	)
 
 	// Painel (ADR-031): o terceiro consumidor de leitura agregada, depois do
-	// relatório e do investimento. Consome os MESMOS três repositórios — e é
-	// por isso que ele não é escrita: o resumo do mês não desfaz nem rastreia
-	// nada, então não leva UnitOfWork nem auditoria.
-	dashboardSvc := dashboard.NewService(txRepo, categoryRepo, accountRepo, lg)
+	// relatório e do investimento. Lê lançamento e categoria; o corte de cartão
+	// está no SQL (ADR-037). Não escreve, então não leva UnitOfWork nem
+	// auditoria.
+	dashboardSvc := dashboard.NewService(txRepo, categoryRepo, lg)
 
 	// Menu IA — exportação (spec 0010, E9a). LEITURA PURA: o construtor não
 	// recebe UnitOfWork nem Auditor, e é isso que torna "o export não escreve"

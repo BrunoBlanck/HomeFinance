@@ -207,13 +207,13 @@ func TestListFiltraPelaFatura(t *testing.T) {
 			OccurredOn: civil.MustNew(2026, 2, 20), CompetenceMonth: "2026-02",
 		})
 
-		linhas, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{StatementID: fatura.ID})
+		linhas, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{Scope: transaction.ScopeLedger, StatementID: fatura.ID})
 		require.NoError(t, err)
 		require.Len(t, linhas, 1)
 		assert.Equal(t, naFatura.ID, linhas[0].ID)
 
 		// E a fatura da vizinha não lista nada aqui.
-		linhas, err = s.transactions.List(ctx, alheia.ID, transaction.ListFilter{StatementID: fatura.ID})
+		linhas, err = s.transactions.List(ctx, alheia.ID, transaction.ListFilter{Scope: transaction.ScopeLedger, StatementID: fatura.ID})
 		require.NoError(t, err)
 		assert.Empty(t, linhas)
 	})

@@ -31,7 +31,10 @@ const PALAVRA_DO_MOTIVO: Record<TransferDetectUnpairedReason, string> = {
 }
 
 const DESCRICAO_DOS_SEM_PAR =
-  'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada em nenhuma conta da casa. Importe o extrato da outra conta e reprocesse.'
+  'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.'
+
+const DESCRICAO_DOS_PAGAMENTOS =
+  'Continuam em Despesas, com o mesmo valor. Só passam para a linha "Pagamento de fatura".'
 
 /** Diálogo "Reprocessar transferências" (spec 0005 §13, ADR-028).
  *
@@ -42,6 +45,10 @@ const DESCRICAO_DOS_SEM_PAR =
  *  menor, e o toast diz isso. Se uma linha mudou entre a leitura e o `UPDATE`
  *  da mesma execução, nada é gravado e chega 409 `CONFLICT` — aqui isso vira
  *  uma ação própria, "Conferir de novo", que refaz a prévia.
+ *
+ *  **Pagamento de fatura é um grupo à parte** (spec 0011): é a saída da conta que
+ *  quitou um cartão, continua sendo despesa e não muda de valor. O cartão que
+ *  recebeu não é nomeado, nem aqui nem na resposta do servidor.
  *
  *  Nada aqui leva `--income`/`--expense`: transferência não é receita nem
  *  despesa, e a direção do dinheiro é dita em palavras ("de X para Y"), como em
@@ -62,7 +69,7 @@ export function DetectTransfersDialog({ open, mes, onClose }: Props) {
   const confirmar = useMutation({
     mutationFn: () => detectTransfers({ month: mes, dryRun: false }),
     onSuccess: async (resultado) => {
-      toast.sucesso(fraseDoToast(resultado.paired))
+      toast.sucesso(fraseDoToast(resultado))
       onClose()
       // As três leituras que a conversão muda: a lista de transferências
       // ganha os pares, o `summary` de /lancamentos perde receita e despesa,
@@ -98,7 +105,8 @@ export function DetectTransfersDialog({ open, mes, onClose }: Props) {
   const resultado = previa.data
   const carregando = open && (previa.isIdle || previa.isPending)
   const nomeDoMesAtual = nomeDoMes(mes)
-  const podeConfirmar = resultado !== undefined && resultado.paired > 0 && !previa.isPending
+  const podeConfirmar =
+    resultado !== undefined && quantosConvertem(resultado) > 0 && !previa.isPending
 
   /** O 409: o mês mudou entre a prévia e a gravação. A saída não é "tentar de
    *  novo" (gravaria sobre uma prévia velha), é olhar de novo. */
@@ -122,7 +130,7 @@ export function DetectTransfersDialog({ open, mes, onClose }: Props) {
       open={open}
       onClose={onClose}
       title="Reprocessar transferências"
-      description={`${mesPorExtensoCapitalizado(mes)} · junta receita e despesa que são o mesmo Pix entre as suas contas. Nada é criado — só o que já existe muda de tipo.`}
+      description={`${mesPorExtensoCapitalizado(mes)} · junta receita e despesa que são o mesmo Pix entre as suas contas, e reconhece a saída que pagou a fatura do cartão. Nada é criado — só o que já existe muda de tipo.`}
       footer={
         <div className={styles.rodape}>
           <Button variant="quiet" onClick={onClose}>
@@ -211,11 +219,11 @@ function Previa({
 }) {
   const grupoDosSemPar = montarGrupoDosSemPar(resultado)
 
-  if (resultado.paired === 0) {
+  if (quantosConvertem(resultado) === 0) {
     return (
       <>
         <EmptyState
-          title={`Nenhum par para reconhecer em ${mesPorExtenso(mes)}.`}
+          title={`Nada para reconhecer em ${mesPorExtenso(mes)}.`}
           description={descricaoDoVazio(resultado.unpaired)}
           action={
             resultado.unpaired > 0 ? (
@@ -252,8 +260,9 @@ function Previa({
     )
   }
 
-  const grupos: RowGroup<LinhaDaPrevia>[] = [
-    {
+  const grupos: RowGroup<LinhaDaPrevia>[] = []
+  if (resultado.paired > 0) {
+    grupos.push({
       key: 'viram',
       label: `Viram transferência · ${resultado.paired}`,
       rows: comCorte(
@@ -271,9 +280,33 @@ function Previa({
           }),
         ),
         resultado.paired,
+        'viram',
       ),
-    },
-  ]
+    })
+  }
+  if (resultado.cardPaymentsPaired > 0) {
+    grupos.push({
+      key: 'pagamentos',
+      label: `Viram pagamento de fatura · ${resultado.cardPaymentsPaired}`,
+      description: DESCRICAO_DOS_PAGAMENTOS,
+      rows: comCorte(
+        resultado.cardPayments.map(
+          (item): LinhaDaPrevia => ({
+            tipo: 'pagamento',
+            id: item.transactionId,
+            data: item.occurredOn,
+            conta: item.accountName,
+            descricao: item.description,
+            valorCents: item.amountCents,
+            pontuacao: item.matchScore,
+            palavra: item.matchedKeyword,
+          }),
+        ),
+        resultado.cardPaymentsPaired,
+        'pagamentos',
+      ),
+    })
+  }
   if (grupoDosSemPar) grupos.push(grupoDosSemPar)
 
   return (
@@ -329,6 +362,17 @@ type LinhaDaPrevia =
       pontuacao: number
       palavra: string
     }
+  /** A saída da conta que quitou um cartão. Só a perna da conta existe aqui. */
+  | {
+      tipo: 'pagamento'
+      id: string
+      data: string
+      conta: string
+      descricao: string
+      valorCents: number
+      pontuacao: number
+      palavra: string
+    }
   | {
       tipo: 'semPar'
       id: string
@@ -379,6 +423,9 @@ const COLUNAS: readonly Column<LinhaDaPrevia>[] = [
 function Contas({ linha }: { linha: LinhaDaPrevia }) {
   if (linha.tipo === 'corte') return null
   if (linha.tipo === 'par') return <CelulaDeContas de={linha.de} para={linha.para} />
+  if (linha.tipo === 'pagamento') {
+    return <span className={styles.contas}>saiu de {linha.conta}</span>
+  }
   // Sem par existe uma conta só, e a direção — que no par está na seta — vira
   // a preposição: é ela que diz qual extrato falta importar ("saiu da C6" →
   // procure quem recebeu). Nunca sinal nem cor no valor.
@@ -412,7 +459,7 @@ function CelulaDeDescricao({ linha }: { linha: LinhaDaPrevia }) {
         <span className={styles.contasEstreitas}>
           <Contas linha={linha} />
         </span>
-        {linha.tipo === 'par' ? (
+        {linha.tipo !== 'semPar' ? (
           // Proveniência: pontuação é TEXTO em tabular-nums, e 100 não aparece —
           // ausência de pontuação significa correspondência exata.
           <span className={styles.proveniencia}>
@@ -449,57 +496,88 @@ function montarGrupoDosSemPar(resultado: TransferDetectResult): RowGroup<LinhaDa
         }),
       ),
       resultado.unpaired,
+      'semPar',
     ),
   }
 }
 
 /** Acrescenta a linha de corte quando a lista veio menor que a contagem —
  *  é assim que o contrato sinaliza o teto de 500. */
-function comCorte(linhas: LinhaDaPrevia[], contagem: number): LinhaDaPrevia[] {
+function comCorte(linhas: LinhaDaPrevia[], contagem: number, grupo: string): LinhaDaPrevia[] {
   if (linhas.length >= contagem) return linhas
-  return [
-    ...linhas,
-    { tipo: 'corte', id: `corte-${linhas.length}`, listados: linhas.length, contagem },
-  ]
+  return [...linhas, { tipo: 'corte', id: `corte-${grupo}`, listados: linhas.length, contagem }]
 }
 
 // ----------------------------------------------------------------- copy
 
-function rotuloDoConfirmar(resultado: TransferDetectResult | undefined): string {
-  if (!resultado) return 'Converter'
-  if (resultado.paired === 0) return 'Nada a converter'
-  if (resultado.paired === 1) return 'Converter 1 par'
-  return `Converter ${resultado.paired} pares`
+/** Os dois números que o servidor devolve em separado e que a tela decide
+ *  JUNTOS: um mês só de pagamentos de fatura também tem o que converter. */
+type Convertidos = Pick<TransferDetectResult, 'paired' | 'cardPaymentsPaired'>
+
+function quantosConvertem({ paired, cardPaymentsPaired }: Convertidos): number {
+  return paired + cardPaymentsPaired
 }
 
-/** A frase-resumo da prévia: os dois números do contrato, em uma linha. */
-export function fraseDoResumo(resultado: Pick<TransferDetectResult, 'paired' | 'unpaired'>) {
-  const pares =
-    resultado.paired === 1
-      ? '1 par vira transferência'
-      : `${resultado.paired} pares viram transferência`
-  if (resultado.unpaired === 0) return `${pares}.`
-  const semPar =
-    resultado.unpaired === 1
-      ? '1 lançamento fica como está'
-      : `${resultado.unpaired} lançamentos ficam como estão`
-  return `${pares}; ${semPar}.`
+function contar(n: number, singular: string, plural: string): string {
+  return `${n} ${n === 1 ? singular : plural}`
+}
+
+function rotuloDoConfirmar(resultado: TransferDetectResult | undefined): string {
+  if (!resultado) return 'Converter'
+  const partes: string[] = []
+  if (resultado.paired > 0) partes.push(contar(resultado.paired, 'par', 'pares'))
+  if (resultado.cardPaymentsPaired > 0) {
+    partes.push(contar(resultado.cardPaymentsPaired, 'pagamento', 'pagamentos'))
+  }
+  return partes.length === 0 ? 'Nada a converter' : `Converter ${partes.join(' e ')}`
+}
+
+/** A frase-resumo da prévia: os números do contrato, em uma linha. */
+export function fraseDoResumo(resultado: Convertidos & Pick<TransferDetectResult, 'unpaired'>) {
+  const partes: string[] = []
+  if (resultado.paired > 0) {
+    partes.push(contar(resultado.paired, 'par vira transferência', 'pares viram transferência'))
+  }
+  if (resultado.cardPaymentsPaired > 0) {
+    partes.push(
+      contar(
+        resultado.cardPaymentsPaired,
+        'saída vira pagamento de fatura',
+        'saídas viram pagamento de fatura',
+      ),
+    )
+  }
+  const viram = partes.join(' e ')
+  if (resultado.unpaired === 0) return `${viram}.`
+  return `${viram}; ${contar(
+    resultado.unpaired,
+    'lançamento fica como está',
+    'lançamentos ficam como estão',
+  )}.`
 }
 
 function descricaoDoVazio(semPar: number): string {
   if (semPar === 0) {
     return 'Nenhuma receita ou despesa deste mês bate com as palavras-chave das suas contas. Cadastre em cada conta o texto do Pix como ele aparece no extrato.'
   }
-  const quantos =
-    semPar === 1
-      ? '1 lançamento parece transferência, mas a outra perna não está gravada'
-      : `${semPar} lançamentos parecem transferência, mas a outra perna não está gravada`
-  return `${quantos}. Importe o extrato da outra conta e reprocesse.`
+  const quantos = contar(
+    semPar,
+    'lançamento parece transferência, mas a outra perna não está gravada',
+    'lançamentos parecem transferência, mas a outra perna não está gravada',
+  )
+  return `${quantos}. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.`
 }
 
-/** O número é o que o SERVIDOR devolveu — nunca o da prévia. */
-export function fraseDoToast(pares: number): string {
-  if (pares === 0) return 'Nada mudou — não havia par para reconhecer.'
-  if (pares === 1) return '1 transferência reconhecida.'
-  return `${pares} transferências reconhecidas.`
+/** Os números são os que o SERVIDOR devolveu — nunca os da prévia. */
+export function fraseDoToast({ paired, cardPaymentsPaired }: Convertidos): string {
+  const transferencias = contar(paired, 'transferência', 'transferências')
+  const pagamentos = contar(cardPaymentsPaired, 'pagamento de fatura', 'pagamentos de fatura')
+  if (paired > 0 && cardPaymentsPaired > 0) {
+    return `${transferencias} e ${pagamentos} reconhecidos.`
+  }
+  if (cardPaymentsPaired > 0) {
+    return `${pagamentos} ${cardPaymentsPaired === 1 ? 'reconhecido' : 'reconhecidos'}.`
+  }
+  if (paired > 0) return `${transferencias} ${paired === 1 ? 'reconhecida' : 'reconhecidas'}.`
+  return 'Nada mudou — não havia nada para reconhecer.'
 }

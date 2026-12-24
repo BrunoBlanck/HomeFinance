@@ -373,7 +373,7 @@ func TestMigrateLevaBancoV2PovoadoParaV3(t *testing.T) {
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}}))
 
-	resumo, err := transactions.Summary(ctx, "h-v2", transaction.SummaryFilter{CompetenceMonth: "2026-02"})
+	resumo, err := transactions.Summary(ctx, "h-v2", transaction.SummaryFilter{Scope: transaction.ScopeCard, CompetenceMonth: "2026-02"})
 	require.NoError(t, err)
 	assert.EqualValues(t, 4_990, resumo.ExpenseCents)
 	assert.EqualValues(t, 1, resumo.Count)
@@ -909,6 +909,7 @@ func TestMigrateMantemOSchemaV4ComAsNaturezasDeInvestimento(t *testing.T) {
 	assert.EqualValues(t, 1, totais[0].ContributionCount)
 
 	resumo, err := transactions.Summary(ctx, "h-v4", transaction.SummaryFilter{
+		Scope:           transaction.ScopeLedger,
 		CompetenceMonth: "2026-09", InvestmentCategoryIDs: []string{"c-inv", "c-res"},
 	})
 	require.NoError(t, err)
@@ -1007,6 +1008,7 @@ func TestMigrateMantemOSchemaV4ComOFiltroDeTipo(t *testing.T) {
 		{transaction.KindGroupInvestment, marcadas, []string{"t-e2d-aporte"}},
 	} {
 		linhas, err := transactions.List(ctx, "h-e2d", transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: "2026-09", KindGroup: caso.grupo, InvestmentCategoryIDs: caso.marcadas,
 		})
 		require.NoErrorf(t, err, "grupo %q", caso.grupo)
@@ -1018,6 +1020,7 @@ func TestMigrateMantemOSchemaV4ComOFiltroDeTipo(t *testing.T) {
 		assert.ElementsMatchf(t, caso.esperados, ids, "grupo %q", caso.grupo)
 
 		_, err = transactions.Summary(ctx, "h-e2d", transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: "2026-09", KindGroup: caso.grupo, InvestmentCategoryIDs: caso.marcadas,
 		})
 		require.NoErrorf(t, err, "resumo do grupo %q", caso.grupo)

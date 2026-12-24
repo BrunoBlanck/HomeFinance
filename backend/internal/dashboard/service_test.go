@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/dashboard"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/logging"
@@ -32,10 +32,6 @@ const (
 	outraCasa = "casa-2"
 	usuario   = "11111111-1111-7111-8111-111111111111"
 	mes       = "2026-09"
-
-	contaCorrente = "conta-corrente"
-	cartao        = "conta-cartao"
-	cartaoVelho   = "conta-cartao-arquivado"
 )
 
 var arquivadaEm = time.Date(2026, 8, 1, 10, 30, 0, 0, time.UTC)
@@ -55,14 +51,14 @@ type chamadaLedger struct {
 // chamado — é assim que o teste prova que a casa é a do token e que o conjunto
 // de categorias que vira `IN (?)` saiu da lista da própria casa.
 type ledgerFake struct {
-	rows     []dashboard.KindAccountTotals
+	rows     []dashboard.FlowTotals
 	err      error
 	chamadas []chamadaLedger
 }
 
-func (l *ledgerFake) SumMonthByKindAndAccount(_ context.Context, householdID, competenceMonth string,
+func (l *ledgerFake) SumMonthByFlow(_ context.Context, householdID, competenceMonth string,
 	markedCategoryIDs []string,
-) ([]dashboard.KindAccountTotals, error) {
+) ([]dashboard.FlowTotals, error) {
 	l.chamadas = append(l.chamadas, chamadaLedger{householdID, competenceMonth, markedCategoryIDs})
 	if l.err != nil {
 		return nil, l.err
@@ -101,35 +97,9 @@ func (c *categoriasFake) List(_ context.Context, householdID string, includeArch
 	return out, nil
 }
 
-// contasFake filtra por casa e por arquivamento como o repositório real.
-type contasFake struct {
-	accs     []account.Account
-	err      error
-	chamadas []chamadaLista
-}
-
-func (c *contasFake) List(_ context.Context, householdID string, includeArchived bool) ([]account.Account, error) {
-	c.chamadas = append(c.chamadas, chamadaLista{householdID, includeArchived})
-	if c.err != nil {
-		return nil, c.err
-	}
-	var out []account.Account
-	for _, a := range c.accs {
-		if a.HouseholdID != householdID {
-			continue
-		}
-		if !includeArchived && a.ArchivedAt != nil {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out, nil
-}
-
 type ambiente struct {
 	ledger *ledgerFake
 	cats   *categoriasFake
-	contas *contasFake
 	logs   *bytes.Buffer
 	svc    *dashboard.Service
 }
@@ -141,10 +111,9 @@ func novoAmbiente(t *testing.T) *ambiente {
 	a := &ambiente{
 		ledger: &ledgerFake{},
 		cats:   &categoriasFake{},
-		contas: &contasFake{},
 		logs:   logs,
 	}
-	a.svc = dashboard.NewService(a.ledger, a.cats, a.contas, lg)
+	a.svc = dashboard.NewService(a.ledger, a.cats, lg)
 	return a
 }
 
@@ -157,20 +126,9 @@ func (a *ambiente) categoria(casa, id, kind string, arquivada bool) {
 	a.cats.cats = append(a.cats.cats, c)
 }
 
-func (a *ambiente) conta(casa, id, kind string, arquivada bool) {
-	acc := account.Account{ID: id, HouseholdID: casa, Name: id, Kind: kind}
-	if arquivada {
-		at := arquivadaEm
-		acc.ArchivedAt = &at
-	}
-	a.contas.accs = append(a.contas.accs, acc)
-}
-
-// casaComum monta a casa do cenário 1: uma conta corrente, um cartão vivo e
-// as duas categorias que marcam investimento.
+// casaComum monta a casa do cenário 1: as duas categorias que marcam
+// investimento.
 func (a *ambiente) casaComum() {
-	a.conta(minhaCasa, contaCorrente, account.KindChecking, false)
-	a.conta(minhaCasa, cartao, account.KindCreditCard, false)
 	a.categoria(minhaCasa, "cat-aporte", category.KindInvestment, false)
 	a.categoria(minhaCasa, "cat-resgate", category.KindRedemption, false)
 }
@@ -187,12 +145,12 @@ func TestCenario1NumerosDoMes(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
+	a.ledger.rows = []dashboard.FlowTotals{
 		// 3 receitas de 500000 no total + 1 resgate de 35000.
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 4, TotalCents: 535_000,
+		{Flow: transaction.KindIncome, Count: 4, TotalCents: 535_000,
 			MarkedCount: 1, MarkedTotalCents: 35_000},
 		// 2 despesas comuns de 80000 no total + 1 aporte de 200000.
-		{Kind: transaction.KindExpense, AccountID: contaCorrente, Count: 3, TotalCents: 280_000,
+		{Flow: transaction.KindExpense, Count: 3, TotalCents: 280_000,
 			MarkedCount: 1, MarkedTotalCents: 200_000},
 	}
 
@@ -204,9 +162,8 @@ func TestCenario1NumerosDoMes(t *testing.T) {
 	assert.Equal(t, int64(3), view.IncomeCount)
 	assert.Equal(t, int64(165_000), view.InvestmentNetCents, "200000 de aporte menos 35000 de resgate")
 	assert.Equal(t, int64(2), view.InvestmentCount, "aportes + resgates, nunca a diferença")
-	assert.Zero(t, view.CreditCardExpenseCents, "nada foi gasto no cartão")
-	assert.Zero(t, view.CreditCardExpenseCount)
-	assert.Equal(t, int64(1), view.CreditCardAccountCount)
+	assert.Equal(t, int64(80_000), view.ExpenseCents, "despesa sem os aportes")
+	assert.Equal(t, int64(2), view.ExpenseCount)
 	assert.Equal(t, int64(2), view.InvestmentCategoryCount)
 
 	// O conjunto que virou `IN (?)` é o da PRÓPRIA casa, com as arquivadas
@@ -217,8 +174,6 @@ func TestCenario1NumerosDoMes(t *testing.T) {
 	assert.Equal(t, []string{"cat-aporte", "cat-resgate"}, a.ledger.chamadas[0].marcadas)
 	require.Len(t, a.cats.chamadas, 1)
 	assert.True(t, a.cats.chamadas[0].includeArchived, "arquivar não desfaz a marcação do passado")
-	require.Len(t, a.contas.chamadas, 1)
-	assert.True(t, a.contas.chamadas[0].includeArchived, "gasto de cartão arquivado continua contando")
 }
 
 // Cenário 2: o resgate supera o aporte — o líquido é NEGATIVO, e isso é
@@ -227,10 +182,10 @@ func TestCenario2LiquidoNegativo(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 90_000,
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 1, TotalCents: 90_000,
 			MarkedCount: 1, MarkedTotalCents: 90_000},
-		{Kind: transaction.KindExpense, AccountID: contaCorrente, Count: 1, TotalCents: 50_000,
+		{Flow: transaction.KindExpense, Count: 1, TotalCents: 50_000,
 			MarkedCount: 1, MarkedTotalCents: 50_000},
 	}
 
@@ -243,6 +198,9 @@ func TestCenario2LiquidoNegativo(t *testing.T) {
 	// zero aqui é a resposta certa — não pode virar negativo.
 	assert.Zero(t, view.IncomeCents)
 	assert.Zero(t, view.IncomeCount)
+	// E a despesa era só o aporte.
+	assert.Zero(t, view.ExpenseCents)
+	assert.Zero(t, view.ExpenseCount)
 }
 
 // Cenário 3: mês sem nenhum investimento — zeros, nunca ausentes e nunca
@@ -251,12 +209,10 @@ func TestCenario2LiquidoNegativo(t *testing.T) {
 func TestCenario3MesSemInvestimento(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
-	a.conta(minhaCasa, contaCorrente, account.KindChecking, false)
-	a.conta(minhaCasa, cartao, account.KindCreditCard, false)
 	a.categoria(minhaCasa, "cat-mercado", category.KindExpense, false)
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 300_000},
-		{Kind: transaction.KindExpense, AccountID: cartao, Count: 2, TotalCents: 45_000},
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 1, TotalCents: 300_000},
+		{Flow: transaction.KindExpense, Count: 2, TotalCents: 45_000},
 	}
 
 	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
@@ -266,8 +222,8 @@ func TestCenario3MesSemInvestimento(t *testing.T) {
 	assert.Zero(t, view.InvestmentCount)
 	assert.Zero(t, view.InvestmentCategoryCount)
 	assert.Equal(t, int64(300_000), view.IncomeCents)
-	assert.Equal(t, int64(45_000), view.CreditCardExpenseCents)
-	assert.Equal(t, int64(2), view.CreditCardExpenseCount)
+	assert.Equal(t, int64(45_000), view.ExpenseCents)
+	assert.Equal(t, int64(2), view.ExpenseCount)
 
 	require.Len(t, a.ledger.chamadas, 1)
 	assert.Empty(t, a.ledger.chamadas[0].marcadas, "sem categoria marcada, o conjunto vai VAZIO")
@@ -279,82 +235,60 @@ func TestCenario3MesSemInvestimento(t *testing.T) {
 	assert.NotContains(t, string(bruto), "null")
 }
 
-// --- cartão ----------------------------------------------------------------
+// --- pagamento de fatura ----------------------------------------------------
 
-// Critério 12: cartão ARQUIVADO com gasto no mês — o gasto conta (arquivar não
-// apaga o passado), o contador de cartões não o conta (ele responde "você tem
-// um cartão cadastrado?"). São critérios diferentes DE PROPÓSITO.
-//
-// Critérios 8 e 9 vêm de brinde na mesma tabela: dois cartões viram UM número,
-// e a despesa em `checking` fica de fora dele.
-func TestCartaoArquivadoContaNoGastoMasNaoNoContador(t *testing.T) {
+// O pagamento de fatura é despesa da movimentação (spec 0011): soma em
+// expenseCents e em expenseCount, ao lado da despesa sem os aportes, e não mexe
+// na receita nem no líquido.
+func TestPagamentoDeFaturaSomaNaDespesa(t *testing.T) {
 	t.Parallel()
-	a := novoAmbiente(t)
-	a.conta(minhaCasa, contaCorrente, account.KindChecking, false)
-	a.conta(minhaCasa, cartao, account.KindCreditCard, false)
-	a.conta(minhaCasa, cartaoVelho, account.KindCreditCard, true)
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindExpense, AccountID: cartao, Count: 3, TotalCents: 30_000},
-		{Kind: transaction.KindExpense, AccountID: cartaoVelho, Count: 1, TotalCents: 12_000},
-		{Kind: transaction.KindExpense, AccountID: contaCorrente, Count: 5, TotalCents: 99_000},
+
+	comum := []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 2, TotalCents: 500_000},
+		{Flow: transaction.KindExpense, Count: 4, TotalCents: 100_000, MarkedCount: 1, MarkedTotalCents: 70_000},
 	}
+	pagamento := dashboard.FlowTotals{Flow: transaction.FlowCardPayment, Count: 2, TotalCents: 92_000}
 
-	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(42_000), view.CreditCardExpenseCents, "os dois cartões num número só")
-	assert.Equal(t, int64(4), view.CreditCardExpenseCount)
-	assert.Equal(t, int64(1), view.CreditCardAccountCount, "o arquivado não conta aqui")
-}
-
-// Critério 10: aporte lançado NO CARTÃO entra no líquido e sai do gasto do
-// cartão — o mesmo dinheiro não é contado duas vezes na mesma faixa.
-func TestAporteNoCartaoSaiDoGastoDoCartao(t *testing.T) {
-	t.Parallel()
-	a := novoAmbiente(t)
-	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindExpense, AccountID: cartao, Count: 4, TotalCents: 100_000,
-			MarkedCount: 1, MarkedTotalCents: 70_000},
+	casos := map[string]struct {
+		rows        []dashboard.FlowTotals
+		cents, cont int64
+		liquido     int64
+	}{
+		"sem pagamento":     {comum, 30_000, 3, 70_000},
+		"com pagamento":     {append(append([]dashboard.FlowTotals(nil), comum...), pagamento), 122_000, 5, 70_000},
+		"só pagamento":      {[]dashboard.FlowTotals{pagamento}, 92_000, 2, 0},
+		"pagamento de zero": {[]dashboard.FlowTotals{{Flow: transaction.FlowCardPayment, Count: 1}}, 0, 1, 0},
+		// Só banco adulterado põe categoria num pagamento. Ele continua sendo
+		// pagamento inteiro, e não aporte — como no relatório.
+		"pagamento marcado": {[]dashboard.FlowTotals{{Flow: transaction.FlowCardPayment, Count: 1,
+			TotalCents: 5_000, MarkedCount: 1, MarkedTotalCents: 5_000}}, 5_000, 1, 0},
 	}
+	for nome, c := range casos {
+		t.Run(nome, func(t *testing.T) {
+			t.Parallel()
+			a := novoAmbiente(t)
+			a.casaComum()
+			a.ledger.rows = c.rows
 
-	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(30_000), view.CreditCardExpenseCents)
-	assert.Equal(t, int64(3), view.CreditCardExpenseCount)
-	assert.Equal(t, int64(70_000), view.InvestmentNetCents)
-	assert.Equal(t, int64(1), view.InvestmentCount)
-}
-
-// Critério 11: casa sem nenhum cartão — zero no gasto E zero no contador, que
-// é o par que deixa a tela mostrar texto em vez de `R$ 0,00`.
-func TestCasaSemCartaoTemOsDoisZeros(t *testing.T) {
-	t.Parallel()
-	a := novoAmbiente(t)
-	a.conta(minhaCasa, contaCorrente, account.KindChecking, false)
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindExpense, AccountID: contaCorrente, Count: 2, TotalCents: 80_000},
+			view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
+			require.NoError(t, err)
+			assert.Equal(t, c.cents, view.ExpenseCents)
+			assert.Equal(t, c.cont, view.ExpenseCount)
+			assert.Equal(t, c.liquido, view.InvestmentNetCents)
+			assert.NotContains(t, a.logs.String(), "WARN")
+		})
 	}
-
-	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-	require.NoError(t, err)
-
-	assert.Zero(t, view.CreditCardExpenseCents)
-	assert.Zero(t, view.CreditCardExpenseCount)
-	assert.Zero(t, view.CreditCardAccountCount)
 }
 
 // --- escopo e guardas ------------------------------------------------------
 
-// A casa vem do TOKEN: conta e categoria de OUTRA casa não entram em conjunto
+// A casa vem do TOKEN: categoria de OUTRA casa não entra em conjunto
 // nenhum. Aqui a casa B tem nomes idênticos aos da casa A, e mesmo assim não
 // vê nada dela.
 func TestCasaDoTokenNaoEnxergaConfiguracaoDaOutra(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
 	a.casaComum()
-	a.conta(outraCasa, "conta-cartao-b", account.KindCreditCard, false)
 	a.categoria(outraCasa, "cat-aporte-b", category.KindInvestment, false)
 
 	_, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
@@ -375,7 +309,6 @@ func TestSemCasaNaoConsultaNada(t *testing.T) {
 	require.ErrorIs(t, err, dashboard.ErrUnauthenticated)
 	assert.Empty(t, a.ledger.chamadas)
 	assert.Empty(t, a.cats.chamadas)
-	assert.Empty(t, a.contas.chamadas)
 }
 
 // Mês malformado é recusado ANTES do banco, e nada é normalizado.
@@ -398,7 +331,6 @@ func TestMesInvalidoNaoConsultaNada(t *testing.T) {
 			require.ErrorIs(t, err, transaction.ErrInvalidMonth)
 			assert.Empty(t, a.ledger.chamadas)
 			assert.Empty(t, a.cats.chamadas)
-			assert.Empty(t, a.contas.chamadas)
 		})
 	}
 }
@@ -411,22 +343,25 @@ func TestMesInvalidoNaoConsultaNada(t *testing.T) {
 func TestMarcadoMaiorQueTotalFalhaFechado(t *testing.T) {
 	t.Parallel()
 
-	casos := map[string]dashboard.KindAccountTotals{
+	casos := map[string]dashboard.FlowTotals{
 		"centavos marcados acima do total": {
-			Kind: transaction.KindIncome, AccountID: contaCorrente,
+			Flow:  transaction.KindIncome,
 			Count: 2, TotalCents: 10_000, MarkedCount: 1, MarkedTotalCents: 90_000,
 		},
 		"contagem marcada acima da total": {
-			Kind: transaction.KindExpense, AccountID: contaCorrente,
+			Flow:  transaction.KindExpense,
 			Count: 1, TotalCents: 10_000, MarkedCount: 7, MarkedTotalCents: 1_000,
 		},
 		"total negativo": {
-			Kind: transaction.KindIncome, AccountID: contaCorrente,
+			Flow:  transaction.KindIncome,
 			Count: 1, TotalCents: -1,
 		},
 		"marcado negativo": {
-			Kind: transaction.KindExpense, AccountID: contaCorrente,
+			Flow:  transaction.KindExpense,
 			Count: 1, TotalCents: 10_000, MarkedTotalCents: -1,
+		},
+		"pagamento negativo": {
+			Flow: transaction.FlowCardPayment, Count: 1, TotalCents: -1,
 		},
 	}
 	for nome, linha := range casos {
@@ -434,7 +369,7 @@ func TestMarcadoMaiorQueTotalFalhaFechado(t *testing.T) {
 			t.Parallel()
 			a := novoAmbiente(t)
 			a.casaComum()
-			a.ledger.rows = []dashboard.KindAccountTotals{linha}
+			a.ledger.rows = []dashboard.FlowTotals{linha}
 
 			view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
 			require.Error(t, err)
@@ -447,20 +382,50 @@ func TestMarcadoMaiorQueTotalFalhaFechado(t *testing.T) {
 	}
 }
 
-// Linhas demais também falha FECHADO, e a contagem vai para a mensagem que o
-// handler registra no log.
+// Soma que não cabe em int64 também falha FECHADO — inclusive a da despesa com o
+// pagamento, que só acontece ao publicar.
+func TestSomaEstouradaFalhaFechado(t *testing.T) {
+	t.Parallel()
+
+	for nome, rows := range map[string][]dashboard.FlowTotals{
+		"centavos": {
+			{Flow: transaction.KindExpense, Count: 1, TotalCents: math.MaxInt64},
+			{Flow: transaction.FlowCardPayment, Count: 1, TotalCents: 1},
+		},
+		"contagem": {
+			{Flow: transaction.KindExpense, Count: math.MaxInt64, TotalCents: 1},
+			{Flow: transaction.FlowCardPayment, Count: 1, TotalCents: 1},
+		},
+		"mesmo fluxo repetido": {
+			{Flow: transaction.KindIncome, Count: 1, TotalCents: math.MaxInt64},
+			{Flow: transaction.KindIncome, Count: 1, TotalCents: 1},
+		},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			t.Parallel()
+			a := novoAmbiente(t)
+			a.ledger.rows = rows
+			view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
+			require.Error(t, err)
+			assert.Equal(t, dashboard.SummaryView{}, view)
+		})
+	}
+}
+
+// Linhas demais também falha FECHADO: a agregação tem três fluxos, e a quarta
+// linha é estado que a consulta não produz.
 func TestLinhasDemaisFalhaFechado(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
 	a.casaComum()
-	for i := 0; i <= 2*account.MaxPerHousehold; i++ {
-		a.ledger.rows = append(a.ledger.rows, dashboard.KindAccountTotals{
-			Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 1,
+	for range 4 {
+		a.ledger.rows = append(a.ledger.rows, dashboard.FlowTotals{
+			Flow: transaction.KindIncome, Count: 1, TotalCents: 1,
 		})
 	}
 
 	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "4 linhas")
 	assert.Equal(t, dashboard.SummaryView{}, view)
 }
 
@@ -480,76 +445,39 @@ func TestErroDoRepositorioSobeEmbrulhado(t *testing.T) {
 
 // --- anomalia de dado ------------------------------------------------------
 
-// Conta fora da lista da casa falha ABERTA: o dinheiro continua na receita,
-// cartão ela não é, e o aviso é UM só por requisição — com contagem e amostra
-// de ids, nunca centavos e nunca nome.
-func TestContaForaDaListaFalhaAbertaComUmAvisoSo(t *testing.T) {
+// Fluxo fora de receita, despesa e pagamento não entra em número nenhum: se uma
+// perna de transferência vazasse da consulta, somá-la inventaria dinheiro. O
+// aviso é UM por requisição, sem centavos.
+func TestFluxoInesperadoNaoEntraEmNumeroNenhum(t *testing.T) {
 	t.Parallel()
 	a := novoAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: "conta-orfa-1", Count: 1, TotalCents: 70_000},
-		{Kind: transaction.KindExpense, AccountID: "conta-orfa-2", Count: 1, TotalCents: 25_000},
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 30_000},
-	}
-
-	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(100_000), view.IncomeCents, "o dinheiro da linha órfã não some")
-	assert.Zero(t, view.CreditCardExpenseCents, "conta órfã não vira cartão")
-
-	logs := a.logs.String()
-	assert.Equal(t, 1, strings.Count(logs, "\"level\":\"WARN\""), "UM aviso por requisição")
-	assert.Contains(t, logs, "\"conta_desconhecida\":2")
-	assert.Contains(t, logs, "conta-orfa-1")
-	assert.NotContains(t, logs, "70000", "centavos nunca vão para o log")
-}
-
-// Kind fora de income/expense não entra em número nenhum: se uma perna de
-// transferência vazasse da consulta, somá-la ao cartão faria PAGAR a fatura
-// parecer gasto novo.
-func TestKindInesperadoNaoEntraEmNumeroNenhum(t *testing.T) {
-	t.Parallel()
-	a := novoAmbiente(t)
-	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindTransferIn, AccountID: cartao, Count: 1, TotalCents: 100_000},
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 30_000},
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindTransferIn, Count: 1, TotalCents: 123_456},
+		{Flow: transaction.KindTransferOut, Count: 1, TotalCents: 123_456},
+		{Flow: transaction.KindIncome, Count: 1, TotalCents: 30_000},
 	}
 
 	view, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
 	require.NoError(t, err)
 
 	assert.Equal(t, int64(30_000), view.IncomeCents)
-	assert.Zero(t, view.CreditCardExpenseCents)
-	assert.Contains(t, a.logs.String(), "\"kind_inesperado\":1")
+	assert.Zero(t, view.ExpenseCents)
+	logs := a.logs.String()
+	assert.Equal(t, 1, strings.Count(logs, "\"level\":\"WARN\""), "UM aviso por requisição")
+	assert.Contains(t, logs, "\"fluxo_inesperado\":2")
+	assert.NotContains(t, logs, "123456", "centavos nunca vão para o log")
 }
 
-// Falha ao carregar a taxonomia ou as contas NÃO vira mês zerado: o painel
-// prefere 500 a dizer "você não gastou nada".
-func TestFalhaAoCarregarListasNaoViraMesZerado(t *testing.T) {
+// Falha ao carregar a taxonomia NÃO vira mês zerado: o painel prefere 500 a
+// dizer "você não gastou nada".
+func TestFalhaAoCarregarCategoriasNaoViraMesZerado(t *testing.T) {
 	t.Parallel()
+	a := novoAmbiente(t)
+	a.casaComum()
+	a.cats.err = errors.New("banco fora")
 
-	t.Run("categorias", func(t *testing.T) {
-		t.Parallel()
-		a := novoAmbiente(t)
-		a.casaComum()
-		a.cats.err = errors.New("banco fora")
-
-		_, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-		require.Error(t, err)
-		assert.Empty(t, a.ledger.chamadas, "nada é consultado sem a taxonomia")
-	})
-
-	t.Run("contas", func(t *testing.T) {
-		t.Parallel()
-		a := novoAmbiente(t)
-		a.casaComum()
-		a.contas.err = errors.New("banco fora")
-
-		_, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
-		require.Error(t, err)
-		assert.Empty(t, a.ledger.chamadas, "nada é consultado sem as contas")
-	})
+	_, err := a.svc.Summary(context.Background(), ator(minhaCasa), dashboard.SummaryInput{Month: mes})
+	require.Error(t, err)
+	assert.Empty(t, a.ledger.chamadas, "nada é consultado sem a taxonomia")
 }

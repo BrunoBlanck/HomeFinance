@@ -28,13 +28,14 @@ import (
 // diferentes: um teste que só olhasse o resultado vazio passaria igual se a
 // consulta tivesse ido ao banco — que é exatamente o que o ADR-029(f) proíbe.
 
-// vivasDaCasa devolve as linhas vivas da casa em ordem (occurred_on, id)
+// vivasDaCasa devolve as linhas vivas da MOVIMENTAÇÃO da casa (os três leitores
+// de investimento excluem cartão, fixo no SQL do real) em ordem (occurred_on, id)
 // crescente — a ordem que as leituras do repositório real usam como base.
 func (r *repoFake) vivasDaCasa(householdID string) []transaction.Transaction {
 	out := make([]transaction.Transaction, 0, len(r.ordem))
 	for _, id := range r.ordem {
 		t := r.linhas[id]
-		if t.HouseholdID != householdID || t.DeletedAt != nil {
+		if t.HouseholdID != householdID || t.DeletedAt != nil || r.lado(t) != transaction.ScopeLedger {
 			continue
 		}
 		out = append(out, t)

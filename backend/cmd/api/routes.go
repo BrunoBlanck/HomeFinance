@@ -63,6 +63,9 @@ type routeLimiters struct {
 	// próprio: cada uso gasta duas chamadas — prévia e confirmação — e dividir
 	// o balde com o confirm faria uma importação grande trancar a
 	// categorização, ou o contrário (spec 0005, emenda §10.8).
+	//
+	// Cobre as DUAS rotas de auto-categorize, a da movimentação e a do cartão
+	// (spec 0011 §2.2): alternar entre elas não dobra a cota.
 	autoCategorize *httpserver.Limiter
 
 	// transferDetect é POR CASA e em balde separado do autoCategorize (spec
@@ -428,6 +431,35 @@ func buildRoutes(d routeDeps) []Route {
 			Pattern:     "/reports/by-category",
 			Handler:     d.report.ByCategory,
 			Middlewares: []httpserver.Middleware{d.requireAuth},
+		},
+
+		// --- cartão de crédito (spec 0011, ADR-037) ------------------------
+		//
+		// O lado é da ROTA: estas três só enxergam contas de cartão, e nenhum
+		// parâmetro troca isso. Corrigir a categoria de uma compra e excluí-la
+		// são PATCH e DELETE /transactions/{id}.
+		{
+			Method:      http.MethodGet,
+			Pattern:     "/card/reports/by-category",
+			Handler:     d.report.CardByCategory,
+			Middlewares: []httpserver.Middleware{d.requireAuth},
+		},
+		{
+			Method:      http.MethodGet,
+			Pattern:     "/card/transactions",
+			Handler:     d.transaction.ListCard,
+			Middlewares: []httpserver.Middleware{d.requireAuth},
+		},
+		// O MESMO limitador de /transactions/auto-categorize, de propósito: um
+		// balde próprio dobraria a cota e o teto de memória por casa.
+		{
+			Method:  http.MethodPost,
+			Pattern: "/card/transactions/auto-categorize",
+			Handler: d.transaction.AutoCategorizeCard,
+			Middlewares: []httpserver.Middleware{
+				d.requireAuth,
+				httpserver.RateLimit(d.limiters.autoCategorize, porCasa),
+			},
 		},
 
 		// --- painel: o resumo do mês (spec 0008, ADR-031) ------------------

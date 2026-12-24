@@ -14,8 +14,8 @@ import (
 )
 
 // Casos de abuso que faltavam no handler: as formas hostis de `month` que
-// ainda não estavam na tabela, o parâmetro repetido (HPP — desde o ADR-032
-// os três parâmetros são lidos por httpserver.SoleQueryValue, e chave
+// ainda não estavam na tabela, o parâmetro repetido (HPP — os
+// parâmetros são lidos por httpserver.SoleQueryValue, e chave
 // repetida é 400 sem consultar nada) e os parâmetros espúrios em branco.
 
 // `month` hostil: injeção, travessia de caminho e um valor de 10 kB. Todos
@@ -60,14 +60,13 @@ func TestHandlerMesHostilEh400Identico(t *testing.T) {
 	}
 }
 
-// Parâmetro REPETIDO é 400 no campo repetido, sem consultar nada (HPP,
-// ADR-032 — substitui a regra antiga de "o primeiro vence", que deixava proxy,
-// WAF e log lerem uma natureza enquanto o servidor respondia outra).
+// Parâmetro REPETIDO é 400 no campo repetido, sem consultar nada (HPP): "o
+// primeiro vence" deixaria proxy, WAF e log lerem uma natureza enquanto o
+// servidor responde outra.
 //
-// Os três parâmetros, e as três formas da repetição: valores diferentes,
-// valores IGUAIS (a URL continua ambígua) e a segunda ocorrência VAZIA (a pior
-// das três — quem lê a última recebe "sem recorte" e a tela mostra tudo sob o
-// rótulo do recorte). A redação é própria do campo e não ecoa nenhum valor.
+// As três formas da repetição: valores diferentes, valores IGUAIS (a URL
+// continua ambígua) e a segunda ocorrência VAZIA. A redação é própria do campo
+// e não ecoa nenhum valor. A rota do cartão segue a mesma regra.
 func TestHandlerParametroRepetidoEh400(t *testing.T) {
 	t.Parallel()
 
@@ -76,18 +75,17 @@ func TestHandlerParametroRepetidoEh400(t *testing.T) {
 		campo    string
 		mensagem string
 	}{
-		"month diferentes":        {"/api/v1/reports/by-category?month=2026-13&month=2026-09", "month", "Informe o mês uma única vez."},
-		"month iguais":            {"/api/v1/reports/by-category?month=2026-09&month=2026-09", "month", "Informe o mês uma única vez."},
-		"month segunda vazia":     {"/api/v1/reports/by-category?month=2026-09&month=", "month", "Informe o mês uma única vez."},
-		"kind diferentes":         {"/api/v1/reports/by-category?month=2026-09&kind=expense&kind=income", "kind", "Informe a natureza uma única vez."},
-		"kind iguais":             {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=income", "kind", "Informe a natureza uma única vez."},
-		"kind segunda vazia":      {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=", "kind", "Informe a natureza uma única vez."},
-		"kind válido depois lixo": {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=%27%3B+DROP+TABLE+transactions%3B--", "kind", "Informe a natureza uma única vez."},
-		"kind inválido e válido":  {"/api/v1/reports/by-category?month=2026-09&kind=transfer_out&kind=expense", "kind", "Informe a natureza uma única vez."},
-		"accountGroup diferentes": {"/api/v1/reports/by-category?month=2026-09&accountGroup=credit&accountGroup=debit", "accountGroup", "Informe o grupo de contas uma única vez."},
-		"accountGroup iguais":     {"/api/v1/reports/by-category?month=2026-09&accountGroup=credit&accountGroup=credit", "accountGroup", "Informe o grupo de contas uma única vez."},
-		"accountGroup 2ª vazia":   {"/api/v1/reports/by-category?month=2026-09&accountGroup=credit&accountGroup=", "accountGroup", "Informe o grupo de contas uma única vez."},
-		"accountGroup 1ª vazia":   {"/api/v1/reports/by-category?month=2026-09&accountGroup=&accountGroup=credit", "accountGroup", "Informe o grupo de contas uma única vez."},
+		"month diferentes":            {"/api/v1/reports/by-category?month=2026-13&month=2026-09", "month", "Informe o mês uma única vez."},
+		"month iguais":                {"/api/v1/reports/by-category?month=2026-09&month=2026-09", "month", "Informe o mês uma única vez."},
+		"month segunda vazia":         {"/api/v1/reports/by-category?month=2026-09&month=", "month", "Informe o mês uma única vez."},
+		"kind diferentes":             {"/api/v1/reports/by-category?month=2026-09&kind=expense&kind=income", "kind", "Informe a natureza uma única vez."},
+		"kind iguais":                 {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=income", "kind", "Informe a natureza uma única vez."},
+		"kind segunda vazia":          {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=", "kind", "Informe a natureza uma única vez."},
+		"kind válido depois lixo":     {"/api/v1/reports/by-category?month=2026-09&kind=income&kind=%27%3B+DROP+TABLE+transactions%3B--", "kind", "Informe a natureza uma única vez."},
+		"kind inválido e válido":      {"/api/v1/reports/by-category?month=2026-09&kind=transfer_out&kind=expense", "kind", "Informe a natureza uma única vez."},
+		"cartão: month diferentes":    {rotaCartao + "?month=2026-13&month=2026-09", "month", "Informe o mês uma única vez."},
+		"cartão: month iguais":        {rotaCartao + "?month=2026-09&month=2026-09", "month", "Informe o mês uma única vez."},
+		"cartão: month segunda vazia": {rotaCartao + "?month=2026-09&month=", "month", "Informe o mês uma única vez."},
 	}
 	for nome, c := range casos {
 		t.Run(nome, func(t *testing.T) {
@@ -102,19 +100,19 @@ func TestHandlerParametroRepetidoEh400(t *testing.T) {
 			assert.Equal(t, c.mensagem, campos[c.campo])
 			assert.Empty(t, a.ledger.chamadas, "chave repetida não chega ao banco")
 			assert.Empty(t, a.cats.chamadas)
-			assert.Empty(t, a.contas.chamadas)
-			for _, eco := range []string{"DROP", "transfer_out", "2026-13", "credit", "debit"} {
+			assert.Empty(t, a.ledger.chamadasCartao)
+			for _, eco := range []string{"DROP", "transfer_out", "2026-13"} {
 				assert.NotContains(t, rec.Body.String(), eco, "a recusa não ecoa o valor enviado")
 			}
 		})
 	}
 
-	// Uma falha por resposta, na ordem month → kind → accountGroup: com os
-	// três repetidos, só `month` aparece.
-	t.Run("três repetidos: só o primeiro", func(t *testing.T) {
+	// Uma falha por resposta, na ordem month → kind: com os dois repetidos, só
+	// `month` aparece.
+	t.Run("dois repetidos: só o primeiro", func(t *testing.T) {
 		t.Parallel()
 		a := novoHTTPAmbiente(t)
-		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09&month=2026-09&kind=income&kind=income&accountGroup=credit&accountGroup=credit")
+		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09&month=2026-09&kind=income&kind=income")
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		_, campos := corpoDeErro(t, rec)
 		assert.Equal(t, map[string]string{"month": "Informe o mês uma única vez."}, campos)
@@ -122,30 +120,26 @@ func TestHandlerParametroRepetidoEh400(t *testing.T) {
 	})
 
 	// Repetição vem ANTES da forma: `kind` repetido com `month` inválido é
-	// recusado pelo `month` (a leitura é na ordem, e o `month` vem primeiro),
-	// mas `accountGroup` repetido com `kind` inválido é recusado pelo
-	// `accountGroup` repetido — a URL ambígua nem chega ao serviço.
+	// recusado pela repetição — a URL ambígua nem chega ao serviço.
 	t.Run("repetição precede a validação de conteúdo", func(t *testing.T) {
 		t.Parallel()
 		a := novoHTTPAmbiente(t)
-		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09&kind=bogus&accountGroup=credit&accountGroup=debit")
+		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=x&kind=income&kind=expense")
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		_, campos := corpoDeErro(t, rec)
-		assert.Equal(t, map[string]string{"accountGroup": "Informe o grupo de contas uma única vez."}, campos)
+		assert.Equal(t, map[string]string{"kind": "Informe a natureza uma única vez."}, campos)
 		assert.Empty(t, a.ledger.chamadas)
 	})
 
-	// UMA ocorrência de cada continua sendo o caminho normal — e uma
-	// ocorrência VAZIA de `accountGroup` não é ambígua: é "todas as contas".
+	// UMA ocorrência de cada continua sendo o caminho normal.
 	t.Run("uma ocorrência de cada é 200", func(t *testing.T) {
 		t.Parallel()
 		a := novoHTTPAmbiente(t)
-		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09&kind=income&accountGroup=")
+		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09&kind=income")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var v report.CategoryReportView
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
 		assert.Equal(t, "income", v.Kind)
-		assert.Nil(t, v.AccountGroup)
 		require.Len(t, a.ledger.chamadas, 1)
 		assert.Equal(t, "income", a.ledger.chamadas[0].kind)
 	})
@@ -175,7 +169,7 @@ func TestHandlerParametrosEspuriosEmBrancoSaoIgnorados(t *testing.T) {
 
 // O `householdId` de outra casa na query não muda a consulta NEM quando vem
 // junto de um mês válido e de um kind válido — é a checagem de BOLA no ponto
-// de entrada do handler, com os três parâmetros preenchidos.
+// de entrada do handler, com os dois parâmetros preenchidos.
 func TestHandlerHouseholdIDDaQueryNuncaVence(t *testing.T) {
 	t.Parallel()
 

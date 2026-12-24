@@ -3,7 +3,7 @@ import { Badge } from '@/components/Badge/Badge'
 import { Button } from '@/components/Button/Button'
 import { type Column, DataTable, type RowGroup } from '@/components/DataTable/DataTable'
 import { Panel } from '@/components/Panel/Panel'
-import { BLOCO_DO_STATUS, DESCRICAO_DO_GRUPO, ORDEM_DOS_STATUS, tituloDoGrupo } from '../lexico'
+import { BLOCO_DO_STATUS, descricaoDoGrupo, ORDEM_DOS_STATUS, tituloDoGrupo } from '../lexico'
 import styles from './BlocoDecisao.module.css'
 import {
   CelulaData,
@@ -48,7 +48,7 @@ export function BlocoDecisao({ linhas, contexto, onDesfazer, faltandoDestino }: 
     .map(({ status, rows }) => ({
       key: status,
       label: tituloDoGrupo(status, rows.length),
-      ...(DESCRICAO_DO_GRUPO[status] ? { description: DESCRICAO_DO_GRUPO[status] } : {}),
+      description: descricaoDoGrupo(status, contexto.origem),
       rows,
     }))
 
@@ -82,7 +82,6 @@ export function BlocoDecisao({ linhas, contexto, onDesfazer, faltandoDestino }: 
           linha={linha}
           contexto={contexto}
           faltaDestino={faltandoDestino.has(linha.id)}
-          placeholderDaConta="Escolha o cartão"
         />
       ),
     },
@@ -114,8 +113,8 @@ export function BlocoDecisao({ linhas, contexto, onDesfazer, faltandoDestino }: 
       }
     >
       <p className={styles.apoio}>
-        Barramos estas linhas porque elas podem virar dinheiro contado duas vezes. Nada aqui entra
-        sem você mandar.
+        Estas linhas precisam de uma resposta sua: podem ser repetidas ou ser o pagamento de uma
+        fatura. Nada aqui entra sem você mandar.
       </p>
       <DataTable
         caption="Linhas que precisam da sua decisão, agrupadas pelo motivo"

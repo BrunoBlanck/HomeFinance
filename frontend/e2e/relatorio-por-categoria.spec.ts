@@ -72,24 +72,12 @@ function contagemEm(texto: string | null | undefined): number {
   return Number(achado[1].replace(/\./g, ''))
 }
 
-/** `R$ 1.234,56` → 123456. Só para SOMAR dois totais do servidor e comparar
- *  com um terceiro — o teste não formata dinheiro, ele confere uma relação. */
-function centavosEm(valor: string): number {
-  const achado = /([\d.]*\d),(\d{2})/.exec(valor)
-  if (!achado?.[1] || !achado[2]) throw new Error(`não é um valor: ${JSON.stringify(valor)}`)
-  return Number(achado[1].replace(/\./g, '')) * 100 + Number(achado[2])
-}
-
-/** Total e contagem da faixa do relatório que está na tela — ou zero nos dois
- *  quando o recorte está vazio (a faixa não existe no `EmptyState`). Um recorte
- *  vazio é resultado legítimo: a casa de teste pode não ter cartão neste mês. */
-async function totalDaTela(page: Page): Promise<{ centavos: number; contagem: number }> {
+/** Total e contagem da faixa do relatório que está na tela. */
+async function totalDaTela(page: Page): Promise<{ valor: string; contagem: number }> {
   const faixa = page.locator('p').filter({ hasText: /lançamentos?$/ }).first()
-  const vazio = page.getByText(/^Nenhuma (despesa|receita)( no (crédito|débito))? em /)
-  await expect(faixa.or(vazio)).toBeVisible()
-  if (await vazio.isVisible()) return { centavos: 0, contagem: 0 }
+  await expect(faixa).toBeVisible()
   const texto = await faixa.textContent()
-  return { centavos: centavosEm(valorEm(texto)), contagem: contagemEm(texto) }
+  return { valor: valorEm(texto), contagem: contagemEm(texto) }
 }
 
 /** Resumo de `/lancamentos`: o "Entrou", o "Saiu" e quantas linhas o mês tem. */
@@ -237,12 +225,10 @@ test.describe('relatório por categoria', () => {
     await expect(page).not.toHaveURL(/natureza=/)
   })
 
-  /** ADR-032: "Despesas no crédito" e "Despesas no débito" são recortes de
-   *  conta da MESMA natureza `expense`. O que só este nível prova: o servidor
-   *  fecha a conta — crédito + débito = todas as contas, em dinheiro e em
-   *  contagem —, e a URL guarda a palavra em pt-BR enquanto a requisição leva
-   *  o par `kind=expense&accountGroup=…`. */
-  test('as quatro naturezas: URL com a palavra, query com o recorte, e crédito + débito fecham o total', async ({
+  /** Os recortes de crédito e débito do ADR-032 saíram (spec 0011): o relatório é
+   *  só da movimentação. Link antigo abre em Despesas, com o mesmo número, e o
+   *  recorte não chega à API. */
+  test('duas naturezas, e o link antigo de crédito ou débito abre em Despesas', async ({
     page,
   }) => {
     const pedidos: string[] = []
@@ -252,65 +238,24 @@ test.describe('relatório por categoria', () => {
 
     await abrirRelatorio(page, MES)
     const seletor = page.getByLabel('Natureza')
-    await expect(seletor.locator('option')).toHaveText([
-      'Despesas',
-      'Despesas no crédito',
-      'Despesas no débito',
-      'Receitas',
-    ])
-    const todas = await totalDaTela(page)
-    expect(todas.contagem).toBeGreaterThan(0)
+    await expect(seletor.locator('option')).toHaveText(['Despesas', 'Receitas'])
+    const despesas = await totalDaTela(page)
+    expect(despesas.contagem).toBeGreaterThan(0)
 
-    // --- crédito -----------------------------------------------------------
-    await seletor.focus()
-    await seletor.selectOption('despesas-credito')
-    await expect(page).toHaveURL(/natureza=despesas-credito/)
-    await expect(page).not.toHaveURL(/accountGroup/)
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Gastos no crédito por categoria' }),
-    ).toBeVisible()
-    await expect(page).toHaveTitle('Gastos no crédito por categoria · HomeFinance')
-    await expect(page.locator('[data-atualizando]')).toHaveCount(0)
-    const credito = await totalDaTela(page)
-    // O foco não sai do seletor na troca (mesma garantia da troca para Receitas).
-    await expect(seletor).toBeFocused()
+    for (const antiga of ['despesas-credito', 'despesas-debito']) {
+      await abrirRelatorio(page, MES, antiga)
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Gastos por categoria' }),
+      ).toBeVisible()
+      await expect(page).toHaveTitle('Gastos por categoria · HomeFinance')
+      await expect(seletor).toHaveValue('despesas')
+      expect(await totalDaTela(page)).toEqual(despesas)
+    }
 
-    // --- débito ------------------------------------------------------------
-    await seletor.selectOption('despesas-debito')
-    await expect(page).toHaveURL(/natureza=despesas-debito/)
-    await expect(
-      page.getByRole('heading', { level: 1, name: 'Gastos no débito por categoria' }),
-    ).toBeVisible()
-    await expect(page).toHaveTitle('Gastos no débito por categoria · HomeFinance')
-    await expect(page.locator('[data-atualizando]')).toHaveCount(0)
-    const debito = await totalDaTela(page)
-
-    // A relação que o contrato promete (ADR-032): os dois recortes somam o
-    // todo, em centavos e em lançamentos. Nenhum número foi calculado aqui —
-    // os três vieram do servidor, e só se confere que fecham.
-    expect(credito.centavos + debito.centavos).toBe(todas.centavos)
-    expect(credito.contagem + debito.contagem).toBe(todas.contagem)
-
-    // --- de volta a Despesas, e Receitas ----------------------------------
-    await seletor.selectOption('despesas')
-    await expect(page).not.toHaveURL(/natureza=/)
-    await expect(page.getByRole('heading', { level: 1, name: 'Gastos por categoria' })).toBeVisible()
-    await seletor.selectOption('receitas')
-    await expect(page).toHaveURL(/natureza=receitas/)
-    await expect(page.getByRole('heading', { level: 1, name: 'Receitas por categoria' })).toBeVisible()
-
-    // As requisições que efetivamente saíram: o recorte só viaja como
-    // `accountGroup=credit|debit`, uma vez por pedido, e nunca com Receitas.
-    const recortes = pedidos.map((url) => new URL(url).searchParams.getAll('accountGroup'))
-    expect(recortes.some((r) => r[0] === 'credit')).toBe(true)
-    expect(recortes.some((r) => r[0] === 'debit')).toBe(true)
-    for (const r of recortes) expect(r.length).toBeLessThanOrEqual(1)
+    expect(pedidos.length).toBeGreaterThan(0)
     for (const url of pedidos) {
-      const busca = new URL(url).searchParams
-      if (busca.get('kind') === 'income') expect(busca.has('accountGroup')).toBe(false)
-      expect(url).not.toContain('accountGroup=&')
-      expect(url.endsWith('accountGroup=')).toBe(false)
-      expect(url).not.toContain('natureza')
+      expect([...new URL(url).searchParams.keys()].sort()).toEqual(['kind', 'month'])
+      expect(new URL(url).searchParams.get('kind')).toBe('expense')
     }
   })
 
@@ -320,8 +265,8 @@ test.describe('relatório por categoria', () => {
       if (r.url().includes('/reports/by-category')) pedidos.push(r.url())
     })
 
-    // `credit` e `Despesas-Credito` são os "quase" do ADR-032: o valor da API e
-    // a caixa errada. Nenhum dos dois vira recorte.
+    // `credit` e `Despesas-Credito` são os "quase" do recorte que existiu
+    // (ADR-032): nenhum dos dois pode ressuscitá-lo.
     for (const hostil of [
       "' OR 1=1 --",
       '<script>alert(1)</script>',

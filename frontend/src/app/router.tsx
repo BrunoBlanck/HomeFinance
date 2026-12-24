@@ -12,6 +12,8 @@ import { ForgotPasswordScreen } from '@/features/auth/screens/ForgotPasswordScre
 import { LoginScreen } from '@/features/auth/screens/LoginScreen'
 import { RegisterScreen } from '@/features/auth/screens/RegisterScreen'
 import { ResetPasswordScreen } from '@/features/auth/screens/ResetPasswordScreen'
+import { CardPurchasesScreen } from '@/features/card/screens/CardPurchasesScreen'
+import { CardReportScreen } from '@/features/card/screens/CardReportScreen'
 import { CategoriesScreen } from '@/features/categories/screens/CategoriesScreen'
 import { HomeScreen } from '@/features/home/components/HomeScreen'
 import { ImportResultScreen } from '@/features/import/screens/ImportResultScreen'
@@ -106,6 +108,22 @@ const categoryReportRoute = createRoute({
   component: CategoryReportScreen,
 })
 
+/** O cartão de crédito tem telas próprias (spec 0011): movimentação e cartão
+ *  nunca aparecem na mesma visualização. `/cartao` são os gastos por categoria e
+ *  usa só `mes`; `/cartao/compras` é a lista, e usa também `categoria` **ou**
+ *  `semCategoria`. */
+const cardReportRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/cartao',
+  component: CardReportScreen,
+})
+
+const cardPurchasesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/cartao/compras',
+  component: CardPurchasesScreen,
+})
+
 /** A importação é **uma rota por passo**, e não um passo guardado em estado.
  *
  *  O que se ganha: recarregar a página no meio da revisão de 68 linhas não
@@ -187,6 +205,8 @@ const routeTree = rootRoute.addChildren([
     transfersRoute,
     investmentsRoute,
     categoryReportRoute,
+    cardReportRoute,
+    cardPurchasesRoute,
     aiRoute,
     importRoute,
     importReviewRoute,

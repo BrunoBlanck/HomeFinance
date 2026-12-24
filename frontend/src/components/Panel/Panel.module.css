@@ -34,6 +34,12 @@
     padding: var(--panel-pad) var(--panel-pad) 0;
   }
 
+  /* `padding="none"` é do CONTEÚDO, que sangra até a borda. O cabeçalho é
+     texto e precisa do recuo dele, o mesmo das células da tabela abaixo. */
+  .panel[data-padding="none"] > .head {
+    padding: var(--space-4) var(--space-4) 0;
+  }
+
   .heading {
     display: flex;
     flex-direction: column;

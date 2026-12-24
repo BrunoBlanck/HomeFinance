@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { ApiError } from '@/api/client'
 import type { Account } from '@/api/types'
-import { AccountDialog } from '@/components/AccountDialog/AccountDialog'
+import { AccountDialog, type AccountPrefill } from '@/components/AccountDialog/AccountDialog'
 import { Alert } from '@/components/Alert/Alert'
 import { Badge } from '@/components/Badge/Badge'
 import { Button } from '@/components/Button/Button'
@@ -16,7 +16,13 @@ import { UnarchiveIcon } from '@/components/icons/UnarchiveIcon'
 import { MoneyText } from '@/components/MoneyText/MoneyText'
 import { Panel } from '@/components/Panel/Panel'
 import { useToast } from '@/components/Toast/Toast'
-import { ROTULO_DO_TIPO, rotuloVisivelDaInstituicao } from '@/lib/accounts'
+import {
+  cartoesDeCredito,
+  contasDeMovimentacao,
+  ehCartao,
+  ROTULO_DO_TIPO,
+  rotuloVisivelDaInstituicao,
+} from '@/lib/accounts'
 import { messageForError } from '@/lib/errors'
 import { useFocoNoTitulo } from '@/lib/focus'
 import { FUSO_PADRAO, hojeNoFuso } from '@/lib/month'
@@ -31,7 +37,8 @@ import styles from './AccountsScreen.module.css'
 
 /** Tela de contas.
  *
- *  Uma tabela densa, um total no rodapé e as ações por linha. Sem cartões
+ *  Duas seções — contas e cartões de crédito (spec 0011) —, cada uma uma tabela
+ *  densa com as ações por linha. Só as contas têm total. Sem cartões
  *  grandes: quem abre esta tela quer comparar saldos, e comparar é uma leitura
  *  vertical de números alinhados (docs/DESIGN.md, princípio 4). */
 export function AccountsScreen() {
@@ -43,6 +50,7 @@ export function AccountsScreen() {
   const [mostrarArquivadas, setMostrarArquivadas] = useState(false)
   const [dialogoAberto, setDialogoAberto] = useState(false)
   const [emEdicao, setEmEdicao] = useState<Account | undefined>(undefined)
+  const [prefill, setPrefill] = useState<AccountPrefill | undefined>(undefined)
   const [avisoDeUso, setAvisoDeUso] = useState<string | undefined>(undefined)
 
   const session = useQuery(sessionQueryOptions)
@@ -86,80 +94,94 @@ export function AccountsScreen() {
     },
   })
 
-  const colunas: readonly Column<Account>[] = [
-    {
-      key: 'nome',
-      header: 'Conta',
-      render: (conta) => {
-        const detalhe = detalheDaConta(conta)
-        return (
-          <div className={styles.nome}>
-            <div className={styles.nomeLinha}>
-              <span className={styles.nomeTexto}>{conta.name}</span>
-              {conta.archivedAt ? <Badge tone="muted">Arquivada</Badge> : null}
-            </div>
-            {detalhe ? <p className={styles.detalhe}>{detalhe}</p> : null}
+  function abrirNova(inicial?: AccountPrefill) {
+    setEmEdicao(undefined)
+    setPrefill(inicial)
+    setDialogoAberto(true)
+  }
+
+  const colunaNome: Column<Account> = {
+    key: 'nome',
+    header: 'Conta',
+    render: (conta) => {
+      const detalhe = detalheDaConta(conta)
+      return (
+        <div className={styles.nome}>
+          <div className={styles.nomeLinha}>
+            <span className={styles.nomeTexto}>{conta.name}</span>
+            {conta.archivedAt ? <Badge tone="muted">Arquivada</Badge> : null}
           </div>
-        )
-      },
-    },
-    {
-      key: 'tipo',
-      header: 'Tipo',
-      width: 'min',
-      render: (conta) => <Badge>{ROTULO_DO_TIPO[conta.kind]}</Badge>,
-    },
-    {
-      key: 'saldo',
-      header: 'Saldo',
-      align: 'end',
-      width: 'min',
-      render: (conta) => <MoneyText cents={conta.balanceCents} tone="semantic" />,
-    },
-    {
-      key: 'acoes',
-      header: 'Ações',
-      headerHidden: true,
-      align: 'end',
-      width: 'min',
-      render: (conta) => (
-        <div className={styles.acoes}>
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() => {
-              setEmEdicao(conta)
-              setDialogoAberto(true)
-            }}
-            aria-label={`Editar ${conta.name}`}
-            iconStart={<PencilIcon size={16} />}
-          >
-            {''}
-          </Button>
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() => arquivar.mutate(conta)}
-            aria-label={`${conta.archivedAt ? 'Desarquivar' : 'Arquivar'} ${conta.name}`}
-            iconStart={conta.archivedAt ? <UnarchiveIcon size={16} /> : <ArchiveIcon size={16} />}
-          >
-            {''}
-          </Button>
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() => excluir.mutate(conta)}
-            aria-label={`Excluir ${conta.name}`}
-            iconStart={<TrashIcon size={16} />}
-          >
-            {''}
-          </Button>
+          {detalhe ? <p className={styles.detalhe}>{detalhe}</p> : null}
         </div>
-      ),
+      )
     },
-  ]
+  }
+
+  const colunaTipo: Column<Account> = {
+    key: 'tipo',
+    header: 'Tipo',
+    width: 'min',
+    render: (conta) => <Badge>{ROTULO_DO_TIPO[conta.kind]}</Badge>,
+  }
+
+  const colunaSaldo: Column<Account> = {
+    key: 'saldo',
+    header: 'Saldo',
+    align: 'end',
+    width: 'min',
+    render: (conta) => <MoneyText cents={conta.balanceCents} tone="semantic" />,
+  }
+
+  const colunaAcoes: Column<Account> = {
+    key: 'acoes',
+    header: 'Ações',
+    headerHidden: true,
+    align: 'end',
+    width: 'min',
+    render: (conta) => (
+      <div className={styles.acoes}>
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={() => {
+            setEmEdicao(conta)
+            setDialogoAberto(true)
+          }}
+          aria-label={`Editar ${conta.name}`}
+          iconStart={<PencilIcon size={16} />}
+        >
+          {''}
+        </Button>
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={() => arquivar.mutate(conta)}
+          aria-label={`${conta.archivedAt ? 'Desarquivar' : 'Arquivar'} ${conta.name}`}
+          iconStart={conta.archivedAt ? <UnarchiveIcon size={16} /> : <ArchiveIcon size={16} />}
+        >
+          {''}
+        </Button>
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={() => excluir.mutate(conta)}
+          aria-label={`Excluir ${conta.name}`}
+          iconStart={<TrashIcon size={16} />}
+        >
+          {''}
+        </Button>
+      </div>
+    ),
+  }
 
   const itens = contas.data?.items ?? []
+  const movimentacao = contasDeMovimentacao(itens)
+  const cartoes = cartoesDeCredito(itens)
+  // Casa vazia mostra um convite só — o da conta, que é por onde se começa.
+  const mostrarCartoes = contas.isPending || itens.length > 0
+  const atributosDaLinha = (conta: Account) => ({
+    'data-archived': conta.archivedAt ? 'true' : undefined,
+  })
 
   return (
     <div className={styles.pagina}>
@@ -170,16 +192,19 @@ export function AccountsScreen() {
           </h1>
           <p className={styles.apoio}>Onde o dinheiro da casa está.</p>
         </div>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setEmEdicao(undefined)
-            setDialogoAberto(true)
-          }}
-          iconStart={<PlusIcon size={18} />}
-        >
-          Nova conta
-        </Button>
+        <div className={styles.acoesDoTopo}>
+          <label className={styles.alternador}>
+            <input
+              type="checkbox"
+              checked={mostrarArquivadas}
+              onChange={(event) => setMostrarArquivadas(event.target.checked)}
+            />
+            <span>Mostrar arquivadas</span>
+          </label>
+          <Button variant="primary" onClick={() => abrirNova()} iconStart={<PlusIcon size={18} />}>
+            Nova conta
+          </Button>
+        </div>
       </div>
 
       {avisoDeUso ? (
@@ -203,62 +228,86 @@ export function AccountsScreen() {
           {messageForError(contas.error)}
         </Alert>
       ) : (
-        <Panel padding="none">
-          <div className={styles.filtros}>
-            <label className={styles.alternador}>
-              <input
-                type="checkbox"
-                checked={mostrarArquivadas}
-                onChange={(event) => setMostrarArquivadas(event.target.checked)}
-              />
-              <span>Mostrar arquivadas</span>
-            </label>
-          </div>
+        <>
+          <Panel as="section" titleId="contas-movimentacao" padding="none">
+            <h2 className={styles.tituloDaSecao} id="contas-movimentacao">
+              Contas
+            </h2>
+            <DataTable
+              caption="Contas da casa, com instituição, tipo e saldo"
+              columns={[colunaNome, colunaTipo, colunaSaldo, colunaAcoes]}
+              rows={movimentacao}
+              rowKey={(conta) => conta.id}
+              rowAttrs={atributosDaLinha}
+              loading={contas.isPending}
+              empty={
+                <EmptyState
+                  title="Nenhuma conta ainda."
+                  description="Comece pela conta onde o dinheiro entra — normalmente a conta corrente. Depois some a carteira e o cartão."
+                  action={
+                    <Button
+                      variant="primary"
+                      onClick={() => abrirNova()}
+                      iconStart={<PlusIcon size={18} />}
+                    >
+                      Criar a primeira conta
+                    </Button>
+                  }
+                />
+              }
+              footer={
+                movimentacao.length > 0 ? (
+                  <tr>
+                    <th scope="row" colSpan={2}>
+                      Total das contas
+                    </th>
+                    <td data-align="end">
+                      <MoneyText
+                        cents={contas.data?.totalBalanceCents ?? 0}
+                        tone="semantic"
+                        emphasis="total"
+                      />
+                    </td>
+                    <td />
+                  </tr>
+                ) : undefined
+              }
+            />
+          </Panel>
 
-          <DataTable
-            caption="Contas da casa, com instituição, tipo e saldo"
-            columns={colunas}
-            rows={itens}
-            rowKey={(conta) => conta.id}
-            rowAttrs={(conta) => ({ 'data-archived': conta.archivedAt ? 'true' : undefined })}
-            loading={contas.isPending}
-            empty={
-              <EmptyState
-                title="Nenhuma conta ainda."
-                description="Comece pela conta onde o dinheiro entra — normalmente a conta corrente. Depois some a carteira e o cartão."
-                action={
-                  <Button
-                    variant="primary"
-                    onClick={() => {
-                      setEmEdicao(undefined)
-                      setDialogoAberto(true)
-                    }}
-                    iconStart={<PlusIcon size={18} />}
-                  >
-                    Criar a primeira conta
-                  </Button>
+          {mostrarCartoes ? (
+            <Panel as="section" titleId="contas-cartoes" padding="none">
+              <h2 className={styles.tituloDaSecao} id="contas-cartoes">
+                Cartões de crédito
+              </h2>
+              {/* Sem rodapé: somar dívida de cartão com nada não responde a
+                  pergunta nenhuma, e o servidor não publica esse total. */}
+              <DataTable
+                caption="Cartões de crédito da casa, com instituição, dias da fatura e saldo"
+                columns={[{ ...colunaNome, header: 'Cartão' }, colunaSaldo, colunaAcoes]}
+                rows={cartoes}
+                rowKey={(conta) => conta.id}
+                rowAttrs={atributosDaLinha}
+                loading={contas.isPending}
+                empty={
+                  <EmptyState
+                    title="Nenhum cartão de crédito cadastrado."
+                    description="Cadastre o cartão para importar a fatura."
+                    action={
+                      <Button
+                        variant="secondary"
+                        onClick={() => abrirNova({ kind: 'credit_card' })}
+                        iconStart={<PlusIcon size={18} />}
+                      >
+                        Criar cartão
+                      </Button>
+                    }
+                  />
                 }
               />
-            }
-            footer={
-              itens.length > 0 ? (
-                <tr>
-                  <th scope="row" colSpan={2}>
-                    Total
-                  </th>
-                  <td data-align="end">
-                    <MoneyText
-                      cents={contas.data?.totalBalanceCents ?? 0}
-                      tone="semantic"
-                      emphasis="total"
-                    />
-                  </td>
-                  <td />
-                </tr>
-              ) : undefined
-            }
-          />
-        </Panel>
+            </Panel>
+          ) : null}
+        </>
       )}
 
       <AccountDialog
@@ -266,6 +315,7 @@ export function AccountsScreen() {
         onClose={() => setDialogoAberto(false)}
         account={emEdicao}
         hoje={hoje}
+        prefill={prefill}
       />
     </div>
   )
@@ -288,7 +338,7 @@ function detalheDaConta(conta: Account): string | undefined {
   const partes: string[] = []
   const banco = rotuloVisivelDaInstituicao(conta.institution)
   if (banco) partes.push(banco)
-  if (conta.kind === 'credit_card') {
+  if (ehCartao(conta)) {
     // `typeof` e não `!== null`: enquanto o campo não estiver na resposta de
     // todos os ambientes, `undefined` passaria pelo teste de nulo e escreveria
     // "fecha dia undefined" na tela.

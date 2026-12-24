@@ -27,16 +27,19 @@ import styles from './ImportResultScreen.module.css'
  *  Dois avisos carregam o peso desta tela, e o primeiro é o motivo de ela
  *  existir:
  *
- *  - **pagamento de fatura deixado de fora** → enquanto ele não for registrado
- *    como transferência, a dívida do cartão **não volta a zero**: o dinheiro
- *    saiu da conta e a fatura continua cheia. Sem este aviso, a pessoa descobre
- *    sozinha, meses depois, que a dívida do cartão só cresce;
- *  - **linhas sem categoria** → elas não entram em orçamento nem em relatório
- *    enquanto ficarem assim.
+ *  - **pagamento de fatura deixado de fora** (só em extrato) → Despesas fica
+ *    menor que o real nesse valor e a dívida do cartão **não diminui**. Sem este
+ *    aviso, a pessoa descobre sozinha, meses depois;
+ *  - **linhas sem categoria** → elas aparecem nos relatórios como "Sem
+ *    categoria" enquanto ficarem assim.
  *
- *  O botão "Registrar a transferência" **navega** para `/lancamentos` levando os
- *  dados no state, em vez de importar qualquer coisa da outra feature: feature
- *  não importa de feature (`AGENTS.md`). */
+ *  **O destino depende do arquivo** (spec 0011): extrato leva a `/lancamentos`,
+ *  fatura leva a `/cartao/compras` — `/lancamentos` não mostra nada de uma
+ *  fatura, e abriria vazia logo depois de um sucesso.
+ *
+ *  "Ver em Lançamentos" **navega** levando os dados no state, em vez de importar
+ *  qualquer coisa da outra feature: feature não importa de feature
+ *  (`AGENTS.md`), e dado de lançamento nunca vai em query string. */
 export function ImportResultScreen() {
   const navigate = useNavigate()
   // Foco no <h1> na entrada da rota (docs/DESIGN.md).
@@ -63,14 +66,29 @@ export function ImportResultScreen() {
   const numeros = numerosDoResultado(resumo?.resultado, batch?.outcome)
   const conta = contaPorId(contas.data?.items ?? [], batch?.accountId)
 
-  const mes = resumo?.mes || (batch ? (mesDaDataCivil(batch.maxDate) ?? '') : '')
-  const nomeDoMesAfetado = mes ? nomeDoMes(mes) : 'do arquivo'
+  // `statementId` só existe em fatura: cobre o instante em que o lote ainda está
+  // chegando e o botão já está na tela.
+  const ehFatura = batch
+    ? batch.docKind === 'card_statement'
+    : Boolean(resumo?.resultado.statementId)
+  const destino = ehFatura ? '/cartao/compras' : '/lancamentos'
+
+  // Compra de fatura aparece na COMPETÊNCIA, não na data da compra: sem o state
+  // (link aberto depois), o mês vem da sugestão do lote, nunca de `maxDate`.
+  const mesDoLote = ehFatura
+    ? batch?.statementSuggestion?.competenceMonth
+    : mesDaDataCivil(batch?.maxDate ?? '')
+  const mes = resumo?.mes || mesDoLote || ''
+  const doMes = mes ? ` de ${nomeDoMes(mes)}` : ''
   const buscaDoMes = mes ? { mes } : {}
 
   const linhas = [
     { rotulo: 'Lançamentos importados', valor: numeros.imported },
     { rotulo: 'Lançamentos restaurados', valor: numeros.restored },
-    { rotulo: 'Transferências registradas', valor: numeros.transfersCreated },
+    {
+      rotulo: 'Transferências e pagamentos de fatura registrados',
+      valor: numeros.transfersCreated,
+    },
     { rotulo: 'Vinculadas a transferências já registradas', valor: numeros.linked },
     { rotulo: 'Linhas que você ignorou', valor: numeros.skipped },
     { rotulo: 'Linhas bloqueadas', valor: numeros.blocked + numeros.rejected },
@@ -131,9 +149,10 @@ export function ImportResultScreen() {
         <div className={styles.acoes}>
           <Button
             variant="primary"
-            onClick={() => void navigate({ to: '/lancamentos', search: buscaDoMes })}
+            onClick={() => void navigate({ to: destino, search: buscaDoMes })}
           >
-            Ver os lançamentos de {nomeDoMesAfetado}
+            {ehFatura ? 'Ver as compras' : 'Ver os lançamentos'}
+            {doMes}
           </Button>
           <Button variant="secondary" onClick={() => void navigate({ to: '/importar' })}>
             Importar outro arquivo
@@ -158,14 +177,13 @@ export function ImportResultScreen() {
                 })
               }
             >
-              Registrar a transferência
+              Ver em Lançamentos
             </Button>
           }
         >
           Você deixou de fora o pagamento da fatura de {formatarDinheiro(faturaIgnorada.valorCents)}
-          . Enquanto ele não for registrado como transferência da {faturaIgnorada.contaOrigemNome}{' '}
-          para o cartão, a fatura do cartão continua com o valor cheio: o dinheiro já saiu da conta,
-          mas a dívida do cartão não foi abatida.
+          , que saiu da {faturaIgnorada.contaOrigemNome}. Despesas está menor que o real nesse
+          valor, e a dívida do cartão não diminuiu.
         </Alert>
       ) : null}
 
@@ -177,7 +195,7 @@ export function ImportResultScreen() {
               size="sm"
               onClick={() =>
                 void navigate({
-                  to: '/lancamentos',
+                  to: destino,
                   search: { ...buscaDoMes, semCategoria: 1 },
                 })
               }
@@ -186,13 +204,22 @@ export function ImportResultScreen() {
             </Button>
           }
         >
-          {resumo.semCategoria === 1
-            ? '1 lançamento entrou sem categoria. Ele não entra em orçamento nem em relatório enquanto ficar assim.'
-            : `${resumo.semCategoria} lançamentos entraram sem categoria. Eles não entram em orçamento nem em relatório enquanto ficarem assim.`}
+          {fraseSemCategoria(resumo.semCategoria, ehFatura)}
         </Alert>
       ) : null}
     </div>
   )
+}
+
+function fraseSemCategoria(quantas: number, ehFatura: boolean): string {
+  if (ehFatura) {
+    return quantas === 1
+      ? '1 compra entrou sem categoria. Em Gastos no cartão ela aparece como "Sem categoria".'
+      : `${quantas} compras entraram sem categoria. Em Gastos no cartão elas aparecem como "Sem categoria".`
+  }
+  return quantas === 1
+    ? '1 lançamento entrou sem categoria. Nos relatórios ele aparece como "Sem categoria".'
+    : `${quantas} lançamentos entraram sem categoria. Nos relatórios eles aparecem como "Sem categoria".`
 }
 
 /** O `outcome` do lote, como o contrato o define — derivado do `ImportBatch`
@@ -264,8 +291,8 @@ function fraseDoResultado(numeros: NumerosDoResultado): string {
   if (numeros.transfersCreated > 0) {
     partes.push(
       numeros.transfersCreated === 1
-        ? '1 transferência registrada'
-        : `${numeros.transfersCreated} transferências registradas`,
+        ? '1 transferência ou pagamento de fatura registrado'
+        : `${numeros.transfersCreated} transferências ou pagamentos de fatura registrados`,
     )
   }
   if (numeros.linked > 0) {

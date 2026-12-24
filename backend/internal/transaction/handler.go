@@ -31,7 +31,7 @@ const MaxAPIPageSize = 100
 //
 // Mora numa constante porque a borda e o `fail` precisam dizer a MESMA coisa:
 // duas redações divergiriam, e a segunda seria a que ninguém revisou.
-const msgKindGroup = "Informe um destes tipos: income, expense, transfer ou investment."
+const msgKindGroup = "Informe um destes tipos: income, expense, card_payment, transfer ou investment."
 
 // msgKindGroupRepetido é a redação do 400 da chave REPETIDA (spec 0004
 // §12.5.5) — e é própria, não a de cima.
@@ -72,19 +72,20 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-	limite, err := PageLimit(q.Get("limit"))
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{
-			"limit": "Informe um número inteiro de 1 a " + strconv.Itoa(MaxAPIPageSize) + ".",
-		})
+	q, ok := parametrosUnicos(w, r, paramsDeTransacoes)
+	if !ok {
+		return
+	}
+	limite, ok := limiteDaPagina(w, q["limit"])
+	if !ok {
 		return
 	}
 
 	// O filtro de TIPO é conferido AQUI, na borda, em duas perguntas
 	// independentes e nesta ordem.
 	//
-	// (1) A chave é INEQUÍVOCA? `?kindGroup=expense&kindGroup=income` é 400
+	// (1) A chave é INEQUÍVOCA? Quem responde é parametrosUnicos, acima, para
+	// TODO parâmetro da rota. `?kindGroup=expense&kindGroup=income` é 400
 	// (spec 0004 §12.5.5). `url.Values.Get` devolveria o PRIMEIRO valor em
 	// silêncio, e "o primeiro vence" é uma opinião que proxy, WAF, coletor de
 	// log e cliente não são obrigados a compartilhar: a MESMA URL viraria
@@ -106,36 +107,23 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	//
 	// Nenhuma das duas repete o que veio: `?kindGroup=transfer_out` e
 	// `?kindGroup=expense' OR 1=1 --` recebem exatamente a mesma mensagem, que
-	// é a lista dos quatro valores aceitos. O valor recusado também não vai
+	// é a lista dos cinco valores aceitos. O valor recusado também não vai
 	// para o log.
-	grupo, err := httpserver.SoleQueryValue(q, "kindGroup")
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{"kindGroup": msgKindGroupRepetido})
-		return
-	}
+	grupo := q["kindGroup"]
 	if !ValidKindGroup(grupo) {
 		httpserver.WriteValidationError(w, map[string]string{"kindGroup": msgKindGroup})
 		return
 	}
 
-	// O filtro de CATEGORIA passa pela mesma pergunta (1) do de tipo: a chave
-	// é inequívoca? `?categoryId=A&categoryId=B` é 400 pelo mesmo motivo —
-	// "o primeiro vence" é opinião de quem lê, e a MESMA URL viraria listas
-	// diferentes. A pergunta (2), "existe e é desta casa?", não tem allowlist
-	// para ser feita aqui: ela é do serviço, que responde 404 (S1) sem dizer
-	// se o id existe em outra casa.
-	categoria, err := httpserver.SoleQueryValue(q, "categoryId")
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{"categoryId": msgCategoriaRepetida})
-		return
-	}
-
+	// A categoria não tem allowlist para ser conferida aqui: "existe e é desta
+	// casa?" é do serviço, que responde 404 (S1) sem dizer se o id existe em
+	// outra casa.
 	view, err := h.svc.List(r.Context(), ator, ListInput{
-		Month:      q.Get("month"),
-		AccountID:  q.Get("accountId"),
+		Month:      q["month"],
+		AccountID:  q["accountId"],
 		KindGroup:  grupo,
-		CategoryID: categoria,
-		Cursor:     q.Get("cursor"),
+		CategoryID: q["categoryId"],
+		Cursor:     q["cursor"],
 		Limit:      limite,
 	})
 	if err != nil {
@@ -237,6 +225,16 @@ type autoCategorizeRequest struct {
 // gravação nunca confia na prévia. O log da execução real leva request_id, o
 // mês e as contagens — nunca descrição, valor ou palavra-chave (S8).
 func (h *Handler) AutoCategorize(w http.ResponseWriter, r *http.Request) {
+	h.autoCategorizar(w, r, ScopeLedger, h.svc.AutoCategorize)
+}
+
+// autoCategorizar é a borda das DUAS rotas de auto-categorização: mesmo corpo,
+// mesma resposta, mesmos erros. O lado vem da rota registrada, nunca da
+// requisição, e vai ao log para se saber qual delas rodou.
+func (h *Handler) autoCategorizar(
+	w http.ResponseWriter, r *http.Request, lado AccountScope,
+	executar func(context.Context, Actor, AutoCategorizeInput) (AutoCategorizeView, error),
+) {
 	ator, ok := h.ator(w, r)
 	if !ok {
 		return
@@ -254,7 +252,7 @@ func (h *Handler) AutoCategorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	view, err := h.svc.AutoCategorize(r.Context(), ator, AutoCategorizeInput{
+	view, err := executar(r.Context(), ator, AutoCategorizeInput{
 		Month:  body.Month,
 		DryRun: *body.DryRun,
 	})
@@ -271,12 +269,14 @@ func (h *Handler) AutoCategorize(w http.ResponseWriter, r *http.Request) {
 	if *body.DryRun {
 		h.lg.InfoContext(r.Context(), "prévia de auto-categorização calculada",
 			slog.String("request_id", httpserver.RequestIDFromContext(r.Context())),
+			slog.String("scope", string(lado)),
 			slog.String("month", view.Month),
 			slog.Int64("match_work", view.MatchWorkSpent),
 		)
 	} else {
 		h.lg.InfoContext(r.Context(), "lançamentos categorizados automaticamente",
 			slog.String("request_id", httpserver.RequestIDFromContext(r.Context())),
+			slog.String("scope", string(lado)),
 			slog.String("month", view.Month),
 			slog.Int64("categorized", view.Categorized),
 			slog.Int64("unmatched", view.Unmatched),
@@ -337,6 +337,7 @@ func (h *Handler) DetectTransfers(w http.ResponseWriter, r *http.Request) {
 			slog.String("month", view.Month),
 			slog.Int64("paired", view.Paired),
 			slog.Int64("unpaired", view.Unpaired),
+			slog.Int64("card_payments_paired", view.CardPaymentsPaired),
 		)
 	}
 	httpserver.WriteJSON(w, http.StatusOK, view)
@@ -353,20 +354,20 @@ func (h *Handler) ListTransfers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := r.URL.Query()
-	limite, err := PageLimit(q.Get("limit"))
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{
-			"limit": "Informe um número inteiro de 1 a " + strconv.Itoa(MaxAPIPageSize) + ".",
-		})
+	q, ok := parametrosUnicos(w, r, paramsDeTransferencias)
+	if !ok {
+		return
+	}
+	limite, ok := limiteDaPagina(w, q["limit"])
+	if !ok {
 		return
 	}
 
 	view, err := h.svc.ListTransfers(r.Context(), ator, TransferListInput{
-		Month:                q.Get("month"),
-		AccountID:            q.Get("accountId"),
-		CounterpartAccountID: q.Get("counterpartAccountId"),
-		Cursor:               q.Get("cursor"),
+		Month:                q["month"],
+		AccountID:            q["accountId"],
+		CounterpartAccountID: q["counterpartAccountId"],
+		Cursor:               q["cursor"],
 		Limit:                limite,
 	})
 	if err != nil {
@@ -374,6 +375,114 @@ func (h *Handler) ListTransfers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, view)
+}
+
+// Parâmetros de query de cada leitura deste pacote, na ordem em que a repetição
+// é conferida. Parâmetro novo entra AQUI: quem lê fora da lista não acha nada no
+// mapa, em vez de herdar a ambiguidade de url.Values.Get.
+var (
+	paramsDeTransacoes     = []string{"month", "accountId", "kindGroup", "categoryId", "limit", "cursor"}
+	paramsDeTransferencias = []string{"month", "accountId", "counterpartAccountId", "limit", "cursor"}
+	paramsDoCartao         = []string{"month", "kind", "categoryId", "uncategorized", "limit", "cursor"}
+)
+
+// msgsDeRepetido são as redações do 400 de chave repetida. Nenhuma ecoa valor
+// nem diz quantas ocorrências chegaram.
+var msgsDeRepetido = map[string]string{
+	"month":                "Informe o mês uma única vez.",
+	"accountId":            "Informe a conta uma única vez.",
+	"counterpartAccountId": "Informe a contraparte uma única vez.",
+	"kindGroup":            msgKindGroupRepetido,
+	"kind":                 msgKindGroupRepetido,
+	"categoryId":           msgCategoriaRepetida,
+	"uncategorized":        "Informe o filtro de sem categoria uma única vez.",
+	"limit":                "Informe o limite uma única vez.",
+	"cursor":               "Informe o cursor uma única vez.",
+}
+
+// parametrosUnicos lê os parâmetros informados exigindo no máximo UMA ocorrência
+// de cada (httpserver.SoleQueryValue). Chave repetida é 400 no campo, escrito
+// aqui, antes de qualquer consulta e sem olhar se os valores concordam. Ausente
+// e vazio saem iguais, como o contrato publica.
+func parametrosUnicos(w http.ResponseWriter, r *http.Request, nomes []string) (map[string]string, bool) {
+	q := r.URL.Query()
+	valores := make(map[string]string, len(nomes))
+	for _, nome := range nomes {
+		valor, err := httpserver.SoleQueryValue(q, nome)
+		if err != nil {
+			httpserver.WriteValidationError(w, map[string]string{nome: msgsDeRepetido[nome]})
+			return nil, false
+		}
+		valores[nome] = valor
+	}
+	return valores, true
+}
+
+// limiteDaPagina é PageLimit com o 400 já escrito.
+func limiteDaPagina(w http.ResponseWriter, bruto string) (int, bool) {
+	limite, err := PageLimit(bruto)
+	if err != nil {
+		httpserver.WriteValidationError(w, map[string]string{
+			"limit": "Informe um número inteiro de 1 a " + strconv.Itoa(MaxAPIPageSize) + ".",
+		})
+		return 0, false
+	}
+	return limite, true
+}
+
+// Redações dos 400 de GET /card/transactions. Nenhuma ecoa o valor recebido.
+const (
+	msgKindDoCartao             = "Informe um destes tipos: expense ou income."
+	msgSemCategoria             = "Este filtro só aceita o valor true."
+	msgSemCategoriaComCategoria = "Use a categoria ou o filtro de lançamentos sem categoria, não os dois."
+)
+
+// ListCard responde GET /api/v1/card/transactions (spec 0011 §2.2).
+//
+// Chave desconhecida (`?accountId=`, `?scope=`) é ignorada sem efeito: esta rota
+// só sabe ler cartão.
+func (h *Handler) ListCard(w http.ResponseWriter, r *http.Request) {
+	ator, ok := h.ator(w, r)
+	if !ok {
+		return
+	}
+
+	q, ok := parametrosUnicos(w, r, paramsDoCartao)
+	if !ok {
+		return
+	}
+	limite, ok := limiteDaPagina(w, q["limit"])
+	if !ok {
+		return
+	}
+	// Só a grafia exata `true`: `false`, `1` e `TRUE` são 400, e não "sem
+	// filtro" — a lista inteira sob o rótulo "Sem categoria" seria um engano.
+	if v := q["uncategorized"]; v != "" && v != "true" {
+		httpserver.WriteValidationError(w, map[string]string{"uncategorized": msgSemCategoria})
+		return
+	}
+
+	view, err := h.svc.ListCard(r.Context(), ator, CardListInput{
+		Month:         q["month"],
+		Kind:          q["kind"],
+		CategoryID:    q["categoryId"],
+		Uncategorized: q["uncategorized"] == "true",
+		Cursor:        q["cursor"],
+		Limit:         limite,
+	})
+	if err != nil {
+		h.fail(w, r, err, "listando lançamentos do cartão")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, view)
+}
+
+// AutoCategorizeCard responde POST /api/v1/card/transactions/auto-categorize.
+//
+// ⚠️ A rota tem de ser registrada com a MESMA instância do limitador de
+// AutoCategorize: dois baldes dobrariam a cota e o teto de memória por casa.
+func (h *Handler) AutoCategorizeCard(w http.ResponseWriter, r *http.Request) {
+	h.autoCategorizar(w, r, ScopeCard, h.svc.AutoCategorizeCard)
 }
 
 // PageLimit lê e valida o parâmetro `limit`.
@@ -447,6 +556,12 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error, contex
 		httpserver.WriteValidationError(w, map[string]string{
 			"kindGroup": msgKindGroup,
 		})
+
+	case errors.Is(err, ErrInvalidCardKind):
+		httpserver.WriteValidationError(w, map[string]string{"kind": msgKindDoCartao})
+
+	case errors.Is(err, ErrUncategorizedWithCategory):
+		httpserver.WriteValidationError(w, map[string]string{"uncategorized": msgSemCategoriaComCategoria})
 
 	case errors.Is(err, ErrAccountArchived):
 		httpserver.WriteUnprocessable(w, httpserver.CodeValidationFailed, httpserver.MsgValidationFailed,

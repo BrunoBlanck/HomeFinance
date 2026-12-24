@@ -215,7 +215,8 @@ type ListInput struct {
 	// só, e no cartão é o mês da fatura que a pessoa espera ver.
 	Month string
 
-	// AccountID é opcional; vazio quer dizer "todas as contas da casa".
+	// AccountID é opcional; vazio quer dizer "todas as contas de movimentação
+	// da casa". Conta de cartão é 404, igual à inexistente (spec 0011).
 	AccountID string
 
 	// KindGroup é o recorte por TIPO (spec 0004 §12, emenda E2d), da
@@ -253,7 +254,8 @@ type ListInput struct {
 	Limit int
 }
 
-// List devolve a página e o resumo da MESMA janela.
+// List devolve a página e o resumo da MESMA janela, só de MOVIMENTAÇÃO: nenhum
+// parâmetro traz linha de cartão, cuja lista é ListCard (spec 0011).
 func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView, error) {
 	householdID := ator.HouseholdID
 	if householdID == "" {
@@ -284,7 +286,7 @@ func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView,
 	// grupo — não reconheceriam.
 	contaDoFiltro := in.AccountID
 	if in.AccountID != "" {
-		conta, err := s.contaDaCasa(ctx, householdID, in.AccountID)
+		conta, err := s.contaDeMovimentacao(ctx, householdID, in.AccountID)
 		if err != nil {
 			return ListView{}, err
 		}
@@ -306,6 +308,7 @@ func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView,
 	}
 
 	filtro := ListFilter{
+		Scope:           ScopeLedger,
 		CompetenceMonth: in.Month,
 		AccountID:       contaDoFiltro,
 		KindGroup:       in.KindGroup,
@@ -370,9 +373,10 @@ func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView,
 
 	// O resumo vai SEM recorte de tipo no WHERE: o grupo viaja só para o
 	// repositório recusar o que está fora da allowlist. A distinção entre as
-	// cinco opções é feita logo abaixo, por aritmética sobre a MESMA leitura
+	// seis opções é feita logo abaixo, por aritmética sobre a MESMA leitura
 	// (ver recortarResumo).
 	resumo, err := s.repo.Summary(ctx, householdID, SummaryFilter{
+		Scope:           ScopeLedger,
 		CompetenceMonth: in.Month,
 		AccountID:       contaDoFiltro,
 		KindGroup:       in.KindGroup,
@@ -402,22 +406,23 @@ func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView,
 
 // recortarResumo dobra, EM GO, o resumo da janela no recorte pedido — a
 // segunda metade do desenho cujo primeiro passo é "o SQL do resumo é o mesmo
-// para as cinco opções" (ver SummaryFilter.KindGroup e o comentário de
+// para as seis opções" (ver SummaryFilter.KindGroup e o comentário de
 // Summary no gormstore).
 //
-// Uma leitura, cinco respostas que não podem discordar entre si. Cinco WHEREs
+// Uma leitura, seis respostas que não podem discordar entre si. Seis WHEREs
 // diferentes poderiam: bastaria uma escrita entrar entre duas consultas para
 // a soma dos recortes deixar de fechar com o total.
 //
-// ⚠️ InvestedCents e RedeemedCents atravessam o recorte INTACTOS, nas cinco
+// ⚠️ InvestedCents e RedeemedCents atravessam o recorte INTACTOS, nas seis
 // opções. Eles não descrevem a janela — descrevem o que SAIU de
 // ExpenseCents/IncomeCents (ADR-029e) — e alimentam a frase "Fora destes
 // números: R$ X em aportes" (spec 0006 §3.5.2). Zerá-los sob o recorte de
 // despesas apagaria a explicação exatamente onde a omissão é maior.
 //
 // ⚠️ Uncategorized sai APENAS de `income` e `expense` — a de cada recorte é a
-// do seu próprio kind, e é ZERO em `transfer` e `investment`. Isso foi MEDIDO,
-// não suposto: em ByKind as pernas de transferência trazem Uncategorized IGUAL
+// do seu próprio kind, e é ZERO em `transfer`, `card_payment` e `investment`.
+// Isso foi MEDIDO, não suposto: em ByKind as pernas de transferência — o
+// pagamento de fatura entre elas — trazem Uncategorized IGUAL
 // a Count, porque transferência nunca tem categoria (ADR-016) e toda perna
 // casa com `category_id IS NULL` na projeção crua. Usar a linha crua da perna
 // faria a tela pedir que a pessoa categorizasse transferências, que não têm
@@ -426,7 +431,8 @@ func (s *Service) List(ctx context.Context, ator Actor, in ListInput) (ListView,
 // O dinheiro vem dos campos JÁ AGREGADOS (IncomeCents/ExpenseCents), que o
 // repositório devolve líquidos do marcado; das linhas cruas vêm só as
 // CONTAGENS, que não existem prontas. Recalcular o dinheiro aqui criaria uma
-// segunda fórmula para o mesmo número.
+// segunda fórmula para o mesmo número. A exceção é `card_payment`, cujo dinheiro
+// só existe na linha crua: em ExpenseCents ele já está somado às despesas.
 func recortarResumo(s Summary, grupo string) (Summary, error) {
 	if grupo == "" {
 		return s, nil
@@ -437,6 +443,7 @@ func recortarResumo(s Summary, grupo string) (Summary, error) {
 		porKind[k.Kind] = k
 	}
 	receita, despesa := porKind[KindIncome], porKind[KindExpense]
+	pagamento := porKind[FlowCardPayment]
 
 	out := Summary{
 		InvestedCents: s.InvestedCents,
@@ -452,17 +459,26 @@ func recortarResumo(s Summary, grupo string) (Summary, error) {
 		out.Uncategorized = receita.Uncategorized
 
 	case KindGroupExpense:
-		// Despesas SEM os aportes. A despesa sem categoria continua aqui — é
+		// Despesas SEM os aportes MAIS os pagamentos de fatura, que o
+		// repositório já somou em ExpenseCents (spec 0011) — a contagem tem de
+		// falar das mesmas linhas. A despesa sem categoria continua aqui — é
 		// ela que o `category_id IS NULL OR …` do repositório preserva, e é
 		// ela que este Uncategorized conta.
-		out.Count = despesa.Count - despesa.MarkedCount
+		out.Count = despesa.Count - despesa.MarkedCount + pagamento.Count
 		out.ExpenseCents = s.ExpenseCents
 		out.Uncategorized = despesa.Uncategorized
 
+	case KindGroupCardPayment:
+		// Recorte DENTRO de `expense`. Pendência é zero: pagamento é perna de
+		// transferência, e não tem categoria para receber.
+		out.Count = pagamento.Count
+		out.ExpenseCents = pagamento.TotalCents
+
 	case KindGroupTransfer:
-		// As DUAS pernas: cada uma é uma linha da lista. Receita, despesa e
-		// pendência são zero por desenho — transferência não é receita nem
-		// despesa (ADR-016) e não tem categoria para receber.
+		// As DUAS pernas: cada uma é uma linha da lista. O pagamento de fatura
+		// vem em linha própria do ByKind, então já está fora daqui. Receita,
+		// despesa e pendência são zero por desenho — transferência não é
+		// receita nem despesa (ADR-016) e não tem categoria para receber.
 		out.Count = porKind[KindTransferOut].Count + porKind[KindTransferIn].Count
 
 	case KindGroupInvestment:
@@ -532,6 +548,7 @@ var errResumoInconsistente = errors.New("resumo do mês fora da faixa publicáve
 //	| 0 ≤ marcado ≤ total, por kind (valor e contagem)| sempre              |
 //	| ExpenseCents == 0                               | income              |
 //	| IncomeCents == 0                                | expense             |
+//	| receita e pendência == 0                        | card_payment        |
 //	| receita, despesa e pendência == 0               | transfer/investment |
 //
 // InvestedCents e RedeemedCents NÃO têm invariante por grupo: eles não
@@ -577,6 +594,10 @@ func conferirResumo(s Summary, grupo string, marcadas int) error {
 		if s.IncomeCents != 0 {
 			return impossivel()
 		}
+	case KindGroupCardPayment:
+		if s.IncomeCents != 0 || s.Uncategorized != 0 {
+			return impossivel()
+		}
 	case KindGroupTransfer, KindGroupInvestment:
 		if s.IncomeCents != 0 || s.ExpenseCents != 0 || s.Uncategorized != 0 {
 			return impossivel()
@@ -606,7 +627,7 @@ func (s *Service) ListByStatement(ctx context.Context, ator Actor, statementID, 
 		return nil, nil, err
 	}
 
-	filtro := ListFilter{StatementID: statementID}
+	filtro := ListFilter{Scope: ScopeCard, StatementID: statementID}
 	if !cursor.OccurredOn.IsZero() {
 		filtro.Cursor = &cursor
 	}
@@ -727,6 +748,15 @@ func (s *Service) Restore(ctx context.Context, ator Actor, transactionID string)
 				return err
 			}
 		}
+
+		// Relida com o par INTEIRO de volta: "é pagamento de fatura" depende de
+		// a outra perna estar viva, e a leitura acima aconteceu antes de ela ser
+		// restaurada.
+		relido, err := s.repo.ByID(ctx, householdID, transactionID)
+		if err != nil {
+			return fmt.Errorf("relendo lançamento restaurado: %w", err)
+		}
+		restaurado = relido
 		return nil
 	})
 	if err != nil {
@@ -1435,6 +1465,21 @@ func (s *Service) contaDaCasa(ctx context.Context, householdID, accountID string
 			return nil, fmt.Errorf("conta do lançamento: %w", ErrNotFound)
 		}
 		return nil, fmt.Errorf("buscando conta do lançamento: %w", err)
+	}
+	return c, nil
+}
+
+// contaDeMovimentacao é contaDaCasa que recusa CARTÃO: para as rotas de
+// movimentação ele não existe (spec 0011). O erro é o MESMO, com o mesmo texto,
+// de conta inexistente ou de outra casa — nem a resposta nem o log distinguem
+// os três casos.
+func (s *Service) contaDeMovimentacao(ctx context.Context, householdID, accountID string) (*account.Account, error) {
+	c, err := s.contaDaCasa(ctx, householdID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	if c.Kind == account.KindCreditCard {
+		return nil, fmt.Errorf("conta do lançamento: %w", ErrNotFound)
 	}
 	return c, nil
 }

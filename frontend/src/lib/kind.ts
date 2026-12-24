@@ -1,4 +1,4 @@
-import type { TransactionKind } from '@/api/types'
+import type { Transaction, TransactionKind } from '@/api/types'
 
 /** A natureza de um lançamento e o que ela decide sobre o dinheiro.
  *
@@ -33,4 +33,23 @@ export function valorComSinal(kind: TransactionKind, centavos: number): number {
  *  Dinheiro que troca de bolso dentro da casa não mudou o patrimônio da casa. */
 export function ehTransferencia(kind: TransactionKind): boolean {
   return kind === 'transfer_out' || kind === 'transfer_in'
+}
+
+/** O recorte de um lançamento que decide se ele é pagamento de fatura. */
+type LinhaDeLancamento = Pick<Transaction, 'kind' | 'cardPayment'>
+
+/** `true` no pagamento de fatura (spec 0011): a saída da conta que quitou um
+ *  cartão. É **despesa**, embora o `kind` seja `transfer_out` — por isso leva
+ *  tom e sinal de despesa, entra no subtotal do dia e nunca tem categoria. */
+export function ehPagamentoDeFatura(linha: Pick<Transaction, 'cardPayment'>): boolean {
+  return linha.cardPayment === true
+}
+
+/** `true` na perna de transferência que é **neutra** — a que só mudou de conta.
+ *
+ *  É esta, e não `ehTransferencia(linha.kind)`, a pergunta de quem escolhe selo,
+ *  tom, subtotal e contagem do dia: o pagamento de fatura também tem `kind`
+ *  `transfer_out` e não é neutro. */
+export function ehTransferenciaNeutra(linha: LinhaDeLancamento): boolean {
+  return ehTransferencia(linha.kind) && !ehPagamentoDeFatura(linha)
 }

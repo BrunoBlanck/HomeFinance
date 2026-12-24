@@ -180,6 +180,9 @@ type AccountWriter interface {
 // Ledger é o que a medição de impacto precisa de lançamento: UMA leitura
 // agregada, a mesma do prompt (aiprompt.Ledger). Sem ByID, sem listagem: o
 // import não tem como citar um lançamento porque não tem como obter um.
+//
+// GroupByDescription lê só MOVIMENTAÇÃO: linha de cartão fica fora, por escopo
+// fixo no SQL (spec 0011 §3).
 type Ledger interface {
 	GroupByDescription(ctx context.Context, householdID string,
 		competenceMonths []string, limit int) ([]transaction.DescriptionGroup, error)
@@ -299,7 +302,7 @@ type Totals struct {
 	Rejected          int `json:"rejected"`
 
 	// PeriodTransactions são os lançamentos vivos `income`/`expense` da
-	// janela: o universo da medição de impacto e o denominador da frase
+	// MOVIMENTAÇÃO na janela, sem linha de cartão (spec 0011): o universo da medição de impacto e o denominador da frase
 	// "87 de 212" (§10.1 da spec 0010). Vem nas duas rotas — é a janela que o
 	// define, não a medição.
 	PeriodTransactions int `json:"periodTransactions"`
@@ -379,7 +382,7 @@ type RejectedKeyword struct {
 // Impact é o estrago MEDIDO antes de acontecer (schema KeywordImportImpact).
 type Impact struct {
 	// TransferCandidates é o total do ITEM: quantos lançamentos vivos
-	// income/expense da janela ALGUMA das palavras que entrariam alcança —
+	// income/expense da movimentação na janela (cartão não entra) ALGUMA das palavras que entrariam alcança —
 	// união, sem contar duas vezes o lançamento alcançado por duas palavras.
 	TransferCandidates int `json:"transferCandidates"`
 

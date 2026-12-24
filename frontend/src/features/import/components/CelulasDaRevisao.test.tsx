@@ -108,7 +108,9 @@ function contexto(escolhas: ContextoDaRevisao['escolhas'] = {}): ContextoDaRevis
     escolhas,
     contas: [] as Account[],
     contaDoLoteId: 'conta-lote',
+    origem: 'extrato',
     categorias: ARVORE,
+    barradas: {},
     onEscolher: vi.fn(),
   }
 }

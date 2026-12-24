@@ -6,6 +6,8 @@ import type {
 } from '@/api/types'
 import { dataCurta } from '@/lib/civil'
 import { citarPalavra } from '@/lib/keywords'
+import type { OrigemDaImportacao } from '@/lib/navigation'
+import { comoLancamentoComum, type RegistroRepetido } from './registroRepetido'
 
 /** O léxico da conciliação — **palavra, nunca cor**.
  *
@@ -52,7 +54,8 @@ export const BLOCO_DO_STATUS: Record<ImportRowStatus, BlocoDaRevisao> = {
 }
 
 /** Ordem dos grupos dentro de cada bloco. Decisão primeiro pelo que custa mais
- *  caro errar: pagamento de fatura contado duas vezes estraga o mês inteiro.
+ *  caro errar: pagamento de fatura deixado de fora faz Despesas ficar menor que
+ *  o real, e é a única linha do lote que mexe em dois lados.
  *  Nas transferências, a que ainda espera resposta vem antes da que já resolve
  *  sozinha. */
 export const ORDEM_DOS_STATUS: readonly ImportRowStatus[] = [
@@ -85,9 +88,9 @@ export const PALAVRA_DO_STATUS: Record<ImportRowStatus, string> = {
  *
  *  Só os status dos blocos de decisão e de transferências têm parágrafo: são
  *  os únicos em que a pessoa precisa entender a consequência antes de escolher. */
-export const DESCRICAO_DO_GRUPO: Partial<Record<ImportRowStatus, string>> = {
+const DESCRICAO_DO_GRUPO: Partial<Record<ImportRowStatus, string>> = {
   pagamento_de_fatura:
-    'Dinheiro que sai da conta para abater a fatura do cartão. Se entrar como despesa, o gasto é contado duas vezes: uma na compra, outra no pagamento.',
+    'Dinheiro que saiu da conta para pagar o cartão. Registrado, ele entra em Despesas como "Pagamento de fatura" e a dívida do cartão diminui. Se ficar de fora, Despesas fica menor que o real.',
   possivel_duplicado:
     'Mesmo valor e data a até 3 dias de um lançamento que já existe, com descrição diferente.',
   duplicado_excluido:
@@ -96,6 +99,19 @@ export const DESCRICAO_DO_GRUPO: Partial<Record<ImportRowStatus, string>> = {
     'Não entra sem você confirmar. Se não for transferência, importe como despesa ou receita comum.',
   transferencia_ja_registrada:
     'A outra conta já registrou este par. Vincular não cria lançamento: só marca esta linha como importada, para ela não voltar como nova.',
+}
+
+/** A descrição do grupo, conforme o arquivo: no extrato o pagamento de fatura é
+ *  a **saída** da conta; na fatura, a mesma operação aparece como **entrada** no
+ *  cartão, e o certo costuma ser o contrário — deixar de fora (spec 0011 (i)). */
+export function descricaoDoGrupo(
+  status: ImportRowStatus,
+  origem: OrigemDaImportacao,
+): string | undefined {
+  if (status === 'pagamento_de_fatura' && origem === 'fatura') {
+    return 'O pagamento que o cartão recebeu. Se você já o registrou pelo extrato da conta, deixe de fora. Se não, registre com a conta que pagou.'
+  }
+  return DESCRICAO_DO_GRUPO[status]
 }
 
 /** "Possível duplicata · 4" */
@@ -153,7 +169,11 @@ export function proveniencia(linha: Pick<ImportRow, 'matchScore' | 'matchedKeywo
  *  `contraparte` é o NOME da conta sugerida, resolvido pela tela a partir do
  *  cache — o id nunca chega a uma frase. Sem nome (cache ainda vazio), a frase
  *  fala em "outra conta" em vez de calar ou inventar. */
-export function evidenciaDaLinha(linha: ImportRow, contraparte?: string): string {
+export function evidenciaDaLinha(
+  linha: ImportRow,
+  contraparte?: string,
+  origem: OrigemDaImportacao = 'extrato',
+): string {
   const conta = contraparte || 'outra conta'
 
   switch (linha.status) {
@@ -168,7 +188,9 @@ export function evidenciaDaLinha(linha: ImportRow, contraparte?: string): string
     case 'possivel_duplicado':
       return 'Possível duplicata de um lançamento desta conta · mesmo valor, data a até 3 dias.'
     case 'pagamento_de_fatura': {
-      if (!linha.suggestedCounterpartAccountId) return 'Pagamento da fatura de um cartão.'
+      const pagamento =
+        origem === 'fatura' ? 'Pagamento recebido pelo cartão' : 'Pagamento da fatura de um cartão'
+      if (!linha.suggestedCounterpartAccountId) return `${pagamento}.`
       // Neste status `matchScore`/`matchedKeyword` descrevem a CATEGORIA quando
       // há uma sugerida (emenda §10.4 da spec); a palavra só é da conta quando
       // não há categoria em jogo. Citar a palavra errada seria pior do que
@@ -177,7 +199,8 @@ export function evidenciaDaLinha(linha: ImportRow, contraparte?: string): string
         linha.suggestedCategoryId === null && linha.matchedKeyword
           ? ` · ${citarPalavra(linha.matchedKeyword)}`
           : ''
-      return `Pagamento da fatura de um cartão · parece o ${conta}${palavra}`
+      const parece = origem === 'fatura' ? 'parece ter saído de' : 'parece o'
+      return `${pagamento} · ${parece} ${conta}${palavra}`
     }
     case 'transferencia_interna': {
       const origem = proveniencia(linha)
@@ -201,8 +224,11 @@ export function evidenciaDaLinha(linha: ImportRow, contraparte?: string): string
 /** O que o `<select>` de decisão oferece. É a ação do contrato, com uma
  *  exceção: `transfer` se desdobra em duas opções quando há contraparte
  *  sugerida — "para Nubank" (a sugerida) e "para outra conta…" (a escolher).
- *  As duas são a MESMA ação `transfer`; a diferença é quem escolhe a conta. */
-export type ValorDeDecisao = ImportDecisionAction | 'transfer:outra'
+ *  As duas são a MESMA ação `transfer`; a diferença é quem escolhe a conta.
+ *
+ *  `transfer:mesmo` também é `transfer`, com a liberação da linha barrada por
+ *  registro repetido (spec 0011 §15). Só existe nessa linha. */
+export type ValorDeDecisao = ImportDecisionAction | 'transfer:outra' | 'transfer:mesmo'
 
 /** O texto de cada opção do `<select>` de decisão.
  *
@@ -214,20 +240,27 @@ export type ValorDeDecisao = ImportDecisionAction | 'transfer:outra'
  *  O `…` em "Registrar como transferência para…" é literal e significa que
  *  falta escolher a conta: escolher essa opção revela um segundo seletor na
  *  mesma célula. Com contraparte sugerida, a conta mora no texto da opção
- *  ("para Nubank") e as reticências ficam só na opção "para outra conta…". */
-export function rotuloDaAcao(linha: ImportRow, acao: ValorDeDecisao, contraparte?: string): string {
+ *  ("para Nubank") e as reticências ficam só na opção "para outra conta…".
+ *
+ *  O pagamento de fatura tem palavras próprias: ele é despesa, não
+ *  transferência, e o texto depende do lado do arquivo (spec 0011 (i)). */
+export function rotuloDaAcao(
+  linha: ImportRow,
+  acao: ValorDeDecisao,
+  contraparte?: string,
+  origem: OrigemDaImportacao = 'extrato',
+): string {
   const { status } = linha
+
+  if (status === 'pagamento_de_fatura') return rotuloDoPagamento(acao, contraparte, origem)
 
   if (acao === 'transfer') {
     return contraparte
       ? `Registrar como transferência para ${contraparte}`
       : 'Registrar como transferência para…'
   }
-  if (acao === 'transfer:outra') {
-    return status === 'pagamento_de_fatura'
-      ? 'Registrar como transferência para outro cartão…'
-      : 'Registrar como transferência para outra conta…'
-  }
+  if (acao === 'transfer:outra') return 'Registrar como transferência para outra conta…'
+  if (acao === 'transfer:mesmo') return 'Registrar mesmo assim (são duas transferências)'
   if (acao === 'link') return 'Vincular à transferência já registrada'
 
   if (status === 'possivel_duplicado') {
@@ -236,9 +269,6 @@ export function rotuloDaAcao(linha: ImportRow, acao: ValorDeDecisao, contraparte
   if (status === 'duplicado_excluido') {
     return acao === 'skip' ? 'Não importar' : 'Restaurar o lançamento que eu excluí'
   }
-  if (status === 'pagamento_de_fatura') {
-    return acao === 'skip' ? 'Não importar' : 'Importar como despesa mesmo assim'
-  }
   if (status === 'transferencia_interna') {
     if (acao === 'skip') return 'Não importar'
     return linha.kind === 'income'
@@ -246,6 +276,33 @@ export function rotuloDaAcao(linha: ImportRow, acao: ValorDeDecisao, contraparte
       : 'Importar como despesa comum (não é transferência)'
   }
   return acao === 'skip' ? 'Não importar' : 'Importar'
+}
+
+function rotuloDoPagamento(
+  acao: ValorDeDecisao,
+  contraparte: string | undefined,
+  origem: OrigemDaImportacao,
+): string {
+  const naFatura = origem === 'fatura'
+  switch (acao) {
+    case 'skip':
+      return 'Não importar'
+    case 'transfer':
+      if (naFatura) return `Registrar como pago com ${contraparte ?? 'uma conta…'}`
+      return `Registrar o pagamento ${contraparte ? `do ${contraparte}` : 'de um cartão…'}`
+    case 'transfer:outra':
+      return naFatura
+        ? 'Registrar como pago com outra conta…'
+        : 'Registrar o pagamento de outro cartão…'
+    case 'transfer:mesmo':
+      return 'Registrar mesmo assim (são dois pagamentos)'
+    case 'link':
+      return 'Vincular ao pagamento já registrado'
+    case 'import':
+      return naFatura
+        ? 'Importar como crédito do cartão (nada é registrado na conta)'
+        : 'Importar como despesa comum (a dívida do cartão não diminui)'
+  }
 }
 
 /** As ações oferecidas, com o **default do servidor em primeiro**.
@@ -262,24 +319,70 @@ export function acoesOferecidas(linha: ImportRow): readonly ImportDecisionAction
  *
  *  `transfer` vira duas opções quando a linha traz contraparte sugerida: a
  *  sugerida (com o nome da conta no texto) e "outra conta…". Sem sugestão,
- *  continua uma só, com as reticências que pedem o segundo seletor. */
+ *  continua uma só, com as reticências que pedem o segundo seletor.
+ *
+ *  `ladoErrado` é o pagamento de fatura cuja contraparte sugerida **não** é do
+ *  tipo que ele pede: "PGTO FATURA NUBANK" casa com a palavra-chave da conta
+ *  corrente Nubank. Aceitar essa sugestão cria uma transferência entre contas, e
+ *  não um pagamento — então é isso que o texto da opção diz. */
 export function opcoesDeDecisao(
   linha: ImportRow,
   contraparte: string | undefined,
+  origem: OrigemDaImportacao = 'extrato',
+  ladoErrado = false,
 ): readonly { value: ValorDeDecisao; label: string }[] {
   const opcoes: { value: ValorDeDecisao; label: string }[] = []
   for (const acao of acoesOferecidas(linha)) {
     if (acao === 'transfer' && linha.suggestedCounterpartAccountId) {
       // Sem o nome ainda (cache de contas vazio), a opção não pode virar
       // "para…" — isso significaria "falta escolher", e não falta.
+      const ehPagamento = linha.status === 'pagamento_de_fatura'
+      const nome =
+        contraparte ||
+        (ehPagamento && origem === 'extrato' ? 'cartão sugerido' : 'a conta sugerida')
       opcoes.push({
         value: 'transfer',
-        label: rotuloDaAcao(linha, 'transfer', contraparte || 'a conta sugerida'),
+        label:
+          ehPagamento && ladoErrado
+            ? `Registrar como transferência para ${nome}`
+            : rotuloDaAcao(linha, 'transfer', nome, origem),
       })
-      opcoes.push({ value: 'transfer:outra', label: rotuloDaAcao(linha, 'transfer:outra') })
+      opcoes.push({
+        value: 'transfer:outra',
+        label: rotuloDaAcao(linha, 'transfer:outra', undefined, origem),
+      })
       continue
     }
-    opcoes.push({ value: acao, label: rotuloDaAcao(linha, acao) })
+    opcoes.push({ value: acao, label: rotuloDaAcao(linha, acao, undefined, origem) })
   }
   return opcoes
+}
+
+/** As opções de uma linha barrada por registro repetido (spec 0011 §15).
+ *
+ *  Nenhuma opção sai e a ordem não muda: a escolha continua sendo da pessoa. O
+ *  que muda é o texto das saídas que resolvem, e entra "Registrar mesmo
+ *  assim". */
+export function opcoesDaLinhaBarrada(
+  linha: ImportRow,
+  opcoes: readonly { value: ValorDeDecisao; label: string }[],
+  motivo: RegistroRepetido['motivo'],
+  origem: OrigemDaImportacao,
+): readonly { value: ValorDeDecisao; label: string }[] {
+  const comTexto = opcoes.map((opcao) => {
+    if (opcao.value === 'skip' && motivo === 'existing_transfer') {
+      return { ...opcao, label: 'Não importar (já está registrado)' }
+    }
+    if (opcao.value === 'import' && motivo === 'existing_transaction') {
+      return {
+        ...opcao,
+        label: `Importar como ${comoLancamentoComum(linha, origem)}, para juntar depois`,
+      }
+    }
+    return opcao
+  })
+  return [
+    ...comTexto,
+    { value: 'transfer:mesmo', label: rotuloDaAcao(linha, 'transfer:mesmo', undefined, origem) },
+  ]
 }

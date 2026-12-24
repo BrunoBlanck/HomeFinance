@@ -47,7 +47,7 @@ func TestQAConversaoNaoMudaSaldoTiraDoSummaryEApareceEmTransferencias(t *testing
 			OccurredOn: dia, AmountCents: 3_000_00,
 		})
 
-		filtro := transaction.SummaryFilter{CompetenceMonth: "2026-08"}
+		filtro := transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-08"}
 		saldosAntes, err := s.transactions.SumByAccount(ctx, minha.ID)
 		require.NoError(t, err)
 		resumoAntes, err := s.transactions.Summary(ctx, minha.ID, filtro)

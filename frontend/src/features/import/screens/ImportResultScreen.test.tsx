@@ -99,16 +99,14 @@ function jsonResponse(status: number, body: unknown) {
   })
 }
 
-function rotearApi() {
+function rotearApi(lote: unknown = LOTE_CONFIRMADO) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const metodo = init?.method ?? 'GET'
     const caminho = new URL(String(url), 'https://app.invalido').pathname.replace('/api/v1', '')
     if (caminho === '/me') return Promise.resolve(jsonResponse(200, SESSAO))
     if (caminho === '/accounts') return Promise.resolve(jsonResponse(200, CONTAS))
     if (caminho === `/imports/${LOTE}`) {
-      return Promise.resolve(
-        jsonResponse(200, { batch: LOTE_CONFIRMADO, items: [], nextCursor: null }),
-      )
+      return Promise.resolve(jsonResponse(200, { batch: lote, items: [], nextCursor: null }))
     }
     if (caminho === '/transactions') {
       return Promise.resolve(
@@ -125,11 +123,15 @@ function rotearApi() {
         }),
       )
     }
+    // As telas do cartão são de outra feature: aqui só importa que se chega lá.
+    if (caminho.startsWith('/card/') || caminho === '/categories') {
+      return Promise.resolve(jsonResponse(500, { error: { code: 'INTERNAL_ERROR' } }))
+    }
     throw new Error(`rota não declarada no teste: ${metodo} ${caminho}`)
   })
 }
 
-async function renderResultado(comResumo = true) {
+async function renderResultado(comResumo = true, resumo: ResumoDaImportacao = RESUMO) {
   const router = createAppRouter(createMemoryHistory({ initialEntries: ['/'] }))
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -142,7 +144,7 @@ async function renderResultado(comResumo = true) {
   await router.navigate({
     to: '/importar/$importId/resultado',
     params: { importId: LOTE },
-    ...(comResumo ? { state: { resumoDaImportacao: RESUMO } } : {}),
+    ...(comResumo ? { state: { resumoDaImportacao: resumo } } : {}),
   })
   return router
 }
@@ -166,13 +168,15 @@ describe('ImportResultScreen', () => {
 
     expect(await screen.findByRole('heading', { name: 'Importação concluída' })).toBeInTheDocument()
     expect(screen.getByText('Lançamentos importados')).toBeInTheDocument()
-    expect(screen.getByText('Transferências registradas')).toBeInTheDocument()
+    expect(
+      screen.getByText('Transferências e pagamentos de fatura registrados'),
+    ).toBeInTheDocument()
     // `rejected` é 0: uma lista de zeros é ruído, então a linha não renderiza.
     expect(screen.queryByText('Linhas rejeitadas')).not.toBeInTheDocument()
 
     expect(
       screen.getByText(
-        '42 lançamentos importados, 1 restaurado, 1 transferência registrada, 2 vinculadas a transferências que já existiam, 6 ignorados por você e 3 bloqueados.',
+        '42 lançamentos importados, 1 restaurado, 1 transferência ou pagamento de fatura registrado, 2 vinculadas a transferências que já existiam, 6 ignorados por você e 3 bloqueados.',
       ),
     ).toBeInTheDocument()
   })
@@ -188,29 +192,30 @@ describe('ImportResultScreen', () => {
     expect(rotulo.nextElementSibling).toHaveTextContent('2')
   })
 
-  it('avisa que a dívida do cartão não volta a zero sem a transferência', async () => {
+  it('avisa que Despesas ficou menor e a dívida do cartão não diminuiu', async () => {
     // Este é o texto que existe para a pessoa NÃO descobrir sozinha, meses
-    // depois, que a dívida do cartão só cresce.
+    // depois, que o mês fechou com um gasto a menos.
     rotearApi()
     await renderResultado()
 
     expect(
       await screen.findByText(/Você deixou de fora o pagamento da fatura de/),
     ).toBeInTheDocument()
-    expect(screen.getByText(/a fatura do cartão continua com o valor cheio/)).toBeInTheDocument()
     expect(
-      screen.getByText(/o dinheiro já saiu da conta, mas a dívida do cartão não foi abatida/),
+      screen.getByText(
+        /que saiu da Conta corrente\. Despesas está menor que o real nesse valor, e a dívida do cartão não diminuiu\./,
+      ),
     ).toBeInTheDocument()
   })
 
-  it('"Registrar a transferência" NAVEGA e entrega os dados pelo state', async () => {
+  it('"Ver em Lançamentos" NAVEGA e entrega os dados pelo state', async () => {
     // Feature não importa de feature (AGENTS.md): a tela de resultado navega e
     // entrega; a de lançamentos decide o que fazer com o que chegou.
     rotearApi()
     const router = await renderResultado()
 
     await screen.findByText(/Você deixou de fora o pagamento da fatura de/)
-    await userEvent.click(screen.getByRole('button', { name: 'Registrar a transferência' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Ver em Lançamentos' }))
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/lancamentos')
@@ -233,7 +238,7 @@ describe('ImportResultScreen', () => {
     const router = await renderResultado()
 
     await screen.findByText(
-      /42 lançamentos entraram sem categoria\. Eles não entram em orçamento nem em relatório/,
+      /42 lançamentos entraram sem categoria\. Nos relatórios eles aparecem como "Sem categoria"/,
     )
     await userEvent.click(screen.getByRole('button', { name: 'Categorizar agora' }))
 
@@ -251,5 +256,60 @@ describe('ImportResultScreen', () => {
     // Sem o state não há como saber o que foi deixado de fora: as linhas de
     // staging já foram apagadas no commit. Melhor calar do que inventar.
     expect(screen.queryByText(/Você deixou de fora o pagamento da fatura/)).not.toBeInTheDocument()
+  })
+
+  describe('lote de fatura (spec 0011)', () => {
+    const LOTE_DE_FATURA = {
+      ...LOTE_CONFIRMADO,
+      docKind: 'card_statement',
+      statementSuggestion: {
+        competenceMonth: '2026-09',
+        closingDate: '2026-09-03',
+        dueDate: '2026-09-10',
+        reason: 'statement_days',
+      },
+    }
+    const { faturaIgnorada: _semAviso, ...SEM_AVISO } = RESUMO
+    const RESUMO_DE_FATURA: ResumoDaImportacao = {
+      ...SEM_AVISO,
+      resultado: { ...RESUMO.resultado, statementId: LOTE },
+      mes: '2026-09',
+      semCategoria: 12,
+    }
+
+    it('o botão leva às compras do cartão, no mês da competência', async () => {
+      rotearApi(LOTE_DE_FATURA)
+      const router = await renderResultado(true, RESUMO_DE_FATURA)
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Ver as compras de setembro' }),
+      )
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/cartao/compras')
+      })
+      expect(router.state.location.search).toEqual({ mes: '2026-09' })
+    })
+
+    it('"Categorizar agora" abre as compras sem categoria', async () => {
+      rotearApi(LOTE_DE_FATURA)
+      const router = await renderResultado(true, RESUMO_DE_FATURA)
+
+      await screen.findByText(
+        '12 compras entraram sem categoria. Em Gastos no cartão elas aparecem como "Sem categoria".',
+      )
+      await userEvent.click(screen.getByRole('button', { name: 'Categorizar agora' }))
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/cartao/compras')
+      })
+      expect(router.state.location.search).toEqual({ mes: '2026-09', semCategoria: 1 })
+    })
+
+    it('sem state, o mês é a competência do lote, nunca o da última compra', async () => {
+      rotearApi(LOTE_DE_FATURA)
+      await renderResultado(false)
+      expect(
+        await screen.findByRole('button', { name: 'Ver as compras de setembro' }),
+      ).toBeInTheDocument()
+    })
   })
 })

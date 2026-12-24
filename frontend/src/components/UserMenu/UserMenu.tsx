@@ -5,6 +5,7 @@ import { CheckIcon } from '@/components/icons/CheckIcon'
 import { ChevronDownIcon } from '@/components/icons/ChevronDownIcon'
 import { LogOutIcon } from '@/components/icons/LogOutIcon'
 import { PromptIcon } from '@/components/icons/PromptIcon'
+import { TagsIcon } from '@/components/icons/TagsIcon'
 import { logout } from '@/lib/session'
 import {
   applyThemePreference,
@@ -20,6 +21,13 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = 
   { value: 'system', label: 'Sistema' },
 ]
 
+/** Os destinos que não têm célula na barra inferior do celular, na ordem da
+ *  lateral (docs/DESIGN.md, specs 0010 §10.6 e 0011 (a)). */
+const DESTINOS_SO_NO_CELULAR = [
+  { to: '/categorias', rotulo: 'Categorias', Icone: TagsIcon },
+  { to: '/ia', rotulo: 'IA', Icone: PromptIcon },
+] as const
+
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean)
   const first = parts[0]?.charAt(0) ?? '?'
@@ -30,9 +38,9 @@ function initialsOf(name: string): string {
 type UserMenuProps = {
   name: string
   email: string
-  /** O mês da casca (`?mes=`). Viaja junto no link de `/ia` — abaixo de 52rem
-   *  este menu é a ÚNICA porta para a tela, e uma porta que perde o mês
-   *  quebraria o eixo do app (ADR-019). */
+  /** O mês da casca (`?mes=`). Viaja junto nos links de `/categorias` e `/ia` —
+   *  abaixo de 52rem este menu é a ÚNICA porta para as duas telas, e uma porta
+   *  que perde o mês quebraria o eixo do app (ADR-019). */
   mes: string
 }
 
@@ -101,30 +109,32 @@ export function UserMenu({ name, email, mes }: UserMenuProps) {
           <span className={styles.email}>{email}</span>
         </div>
 
-        {/* Abaixo de 52rem a barra inferior fecha em SETE células e a
-            ferramenta não ocupa nenhuma (docs/DESIGN.md, spec 0010 §10.6): o
-            destino mora aqui. Acima de 52rem estes dois nós saem da tela pelo
-            CSS — o item continua na lateral, e duas portas visíveis para o
+        {/* Abaixo de 52rem a barra inferior fecha em SETE células, e estes
+            destinos não têm nenhuma: moram aqui. Acima de 52rem os três nós
+            saem da tela pelo CSS — os itens continuam na lateral, e duas portas visíveis para o
             mesmo lugar seriam duas marcas de "página atual". */}
         <hr className={`${styles.divider} ${styles.soNoCelular}`} />
 
-        <Link
-          to="/ia"
-          search={{ mes }}
-          className={`${styles.item} ${styles.soNoCelular}`}
-          activeOptions={{ exact: false, includeSearch: false }}
-          activeProps={{ 'aria-current': 'page' }}
-          // `popover="auto"` fecha por light dismiss e por ESC, mas NÃO por
-          // clique DENTRO do painel: sem esta linha o menu ficaria aberto por
-          // cima da tela recém-aberta, tapando justamente o <h1> que acabou de
-          // receber o foco.
-          onClick={() => panelRef.current?.hidePopover()}
-        >
-          <span className={styles.mark} aria-hidden="true">
-            <PromptIcon size={16} />
-          </span>
-          <span>IA</span>
-        </Link>
+        {DESTINOS_SO_NO_CELULAR.map(({ to, rotulo, Icone }) => (
+          <Link
+            key={to}
+            to={to}
+            search={{ mes }}
+            className={`${styles.item} ${styles.soNoCelular}`}
+            activeOptions={{ exact: false, includeSearch: false }}
+            activeProps={{ 'aria-current': 'page' }}
+            // `popover="auto"` fecha por light dismiss e por ESC, mas NÃO por
+            // clique DENTRO do painel: sem esta linha o menu ficaria aberto por
+            // cima da tela recém-aberta, tapando justamente o <h1> que acabou de
+            // receber o foco.
+            onClick={() => panelRef.current?.hidePopover()}
+          >
+            <span className={styles.mark} aria-hidden="true">
+              <Icone size={16} />
+            </span>
+            <span>{rotulo}</span>
+          </Link>
+        ))}
 
         <hr className={styles.divider} />
 

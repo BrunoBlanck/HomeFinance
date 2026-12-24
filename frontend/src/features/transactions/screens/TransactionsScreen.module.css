@@ -191,6 +191,16 @@
     font-size: var(--text-13);
     color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
+
+    /* Recebe o foco quando a última página chega e o botão some. */
+    &:focus {
+      outline: none;
+    }
+
+    &:focus-visible {
+      outline: var(--focus-ring);
+      outline-offset: var(--focus-offset);
+    }
   }
 
   .procurando {

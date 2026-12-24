@@ -348,16 +348,21 @@ func agruparPalavrasDeCategoria(householdID string, kws []category.Keyword) map[
 
 // contasDaCasa é o que o prompt sabe sobre as contas.
 type contasDaCasa struct {
-	// lista é a tabela da seção 6: só contas ATIVAS, ordenadas.
+	// lista é a tabela da seção 6: só contas ATIVAS que não são cartão,
+	// ordenadas.
 	lista []contaDoPrompt
 
 	// nomePorID cobre as MESMAS contas de `lista`. Conta que não está aqui
-	// (arquivada) não é nomeável na coluna "contas" da seção 8.
+	// não é nomeável na coluna "contas" da seção 8. Na prática é a arquivada:
+	// linha de cartão nem chega aqui, porque o corte é no SQL.
 	nomePorID map[string]string
 }
 
 // carregarContas lê contas e palavras-chave da casa do token em DUAS
 // consultas. includeArchived é FALSE — ver o doc de Accounts.List.
+//
+// Conta de cartão é descartada inteira — nome, id e palavras-chave (spec
+// 0011 §3). As compras dela já ficam fora no SQL de GroupByDescription.
 func (s *Service) carregarContas(ctx context.Context, householdID string) (contasDaCasa, error) {
 	accs, err := s.accounts.List(ctx, householdID, false)
 	if err != nil {
@@ -374,6 +379,9 @@ func (s *Service) carregarContas(ctx context.Context, householdID string) (conta
 		a := accs[i]
 		// Mesma reconferência de casa da taxonomia, e pelo mesmo motivo.
 		if a.HouseholdID != householdID || a.ID == "" || a.ArchivedAt != nil {
+			continue
+		}
+		if a.Kind == account.KindCreditCard {
 			continue
 		}
 		out.nomePorID[a.ID] = a.Name

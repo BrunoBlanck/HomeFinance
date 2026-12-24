@@ -38,11 +38,10 @@ const RESUMO: DashboardSummary = {
   month: '2026-09',
   incomeCents: 500_000,
   incomeCount: 3,
-  creditCardExpenseCents: 80_000,
-  creditCardExpenseCount: 2,
+  expenseCents: 80_000,
+  expenseCount: 2,
   investmentNetCents: 165_000,
   investmentCount: 2,
-  creditCardAccountCount: 1,
   investmentCategoryCount: 2,
 }
 

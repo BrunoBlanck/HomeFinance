@@ -80,6 +80,12 @@ const (
 	// A prévia (dryRun) não gera entrada: não escreveu nada.
 	ActionTransactionAutoCategorized = "transaction.auto_categorized"
 
+	// ActionTransactionCardAutoCategorized é a mesma execução sobre as compras
+	// do CARTÃO — POST /card/transactions/auto-categorize (spec 0011). Ação
+	// própria porque o alvo é o mesmo mês nas duas: sem ela, a trilha não diz
+	// qual dos dois lados foi alterado em massa.
+	ActionTransactionCardAutoCategorized = "transaction.card_auto_categorized"
+
 	// ActionTransactionTransfersDetected registra UMA execução real de
 	// POST /transfers/detect (spec 0005 §13, ADR-028e): a entidade é o MÊS
 	// (EntityTransactionMonth) e o id é "AAAA-MM". Uma entrada por execução,
@@ -151,6 +157,12 @@ const (
 	ActionImportCreated   = "import.created"
 	ActionImportConfirmed = "import.confirmed"
 	ActionImportDiscarded = "import.discarded"
+
+	// ActionImportDuplicateAllowed acompanha import.confirmed quando a pessoa
+	// mandou registrar transferência que a outra conta já tinha (spec 0011
+	// §15). Uma por lote; a contagem vai no log da borda, porque aqui não há
+	// campo de detalhe.
+	ActionImportDuplicateAllowed = "import.duplicate_allowed"
 
 	// ActionAiKeywordImportConfirmed registra UMA execução real de
 	// POST /ai/keyword-import/confirm (spec 0010, achado A8 da emenda §10): a

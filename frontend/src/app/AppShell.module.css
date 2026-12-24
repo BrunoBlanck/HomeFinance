@@ -187,7 +187,10 @@
        praticamente todo celular em pé. Um item novo não cobra esse preço dos
        sete que já estavam lá; ele vai para o menu do usuário, que não tem
        limite de largura. `display: none` retira o <li> da grade, então a barra
-       continua com SETE colunas, e o filete não aparece aqui. */
+       continua com SETE colunas, e o filete não aparece aqui.
+       `Categorias` cedeu a célula ao `Cartão` (spec 0011) e sai pela mesma
+       porta, com classe própria: no desktop ela não tem filete. */
+    .navForaDaBarra,
     .navFerramenta {
       display: none;
     }

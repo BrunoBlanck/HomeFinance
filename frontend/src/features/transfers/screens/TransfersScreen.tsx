@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { ApiError } from '@/api/client'
 import type { TransactionSource, TransferBalance, TransferItem, TransferPair } from '@/api/types'
 import { aplicarNaBusca, type MudancaDeBusca, validarBusca } from '@/app/search'
 import { Alert } from '@/components/Alert/Alert'
@@ -13,7 +14,7 @@ import { Panel } from '@/components/Panel/Panel'
 import { Select } from '@/components/Select/Select'
 import { Skeleton } from '@/components/Skeleton/Skeleton'
 import { TextLink } from '@/components/TextLink/TextLink'
-import { contaPorId, contasQueryOptions, opcoesDeConta } from '@/lib/accounts'
+import { contaPorId, contasDeMovimentacao, contasQueryOptions, opcoesDeConta } from '@/lib/accounts'
 import { dataCurta } from '@/lib/civil'
 import { messageForError } from '@/lib/errors'
 import { FUSO_PADRAO, mesDaURL, mesPorExtenso, nomeDoMes } from '@/lib/month'
@@ -33,7 +34,9 @@ const ROTULO_DA_ORIGEM: Record<TransactionSource, string> = {
 /** Tela de transferências (spec 0005 §4.4).
  *
  *  O que mudou de conta dentro da casa no mês — cada PAR de pernas (ADR-016)
- *  uma linha só. Três decisões que esta tela sustenta:
+ *  uma linha só. **Só conta ↔ conta**: o par que toca cartão é pagamento de fatura,
+ *  mora em `/lancamentos` como despesa, e o servidor não o devolve aqui (spec
+ *  0011). Três decisões que esta tela sustenta:
  *
  *  1. **Cromaticamente silenciosa.** Transferência não é receita nem despesa,
  *     então nenhum valor aqui leva `--income`/`--expense`. A única exceção é o
@@ -85,9 +88,15 @@ export function TransfersScreen() {
   const nomeDoMesAtual = nomeDoMes(mes)
   const { hasNextPage, isFetchingNextPage, isPending } = lista
 
-  const todasAsContas = contas.data?.items ?? []
+  // Cartão não é opção: `accountId` de cartão nesta rota é 404.
+  const todasAsContas = contasDeMovimentacao(contas.data?.items ?? [])
   const contaFiltrada = contaPorId(todasAsContas, contaId)
   const contraparteFiltrada = contaPorId(todasAsContas, contraparteId)
+
+  // Conta da URL que o servidor não reconhece (link antigo de um cartão, conta
+  // excluída): repetir o pedido daria o mesmo 404, e a saída é limpar o filtro.
+  const contaInexistente =
+    contaId !== undefined && lista.error instanceof ApiError && lista.error.status === 404
 
   function trocarBusca(mudanca: MudancaDeBusca) {
     void navigate({
@@ -119,7 +128,7 @@ export function TransfersScreen() {
       header: 'Contas',
       width: 'min',
       // Abaixo de 40rem a coluna some e "Nubank → C6" reaparece como segunda
-      // linha da descrição: "Nubank → Cartão Nubank" ao lado de Data, Valor e
+      // linha da descrição: "Conta conjunta → Poupança" ao lado de Data, Valor e
       // Descrição não cabe em 375px, e a direção do dinheiro é o dado que menos
       // pode sumir nesta tabela.
       hideBelow: 'sm',
@@ -229,7 +238,19 @@ export function TransfersScreen() {
         </div>
       </div>
 
-      {lista.isError ? (
+      {contaInexistente ? (
+        <Alert
+          tone="error"
+          title="Não encontramos esta conta."
+          action={
+            <Button onClick={() => trocarBusca({ conta: undefined, contraparte: undefined })}>
+              Mostrar todas as contas
+            </Button>
+          }
+        >
+          Ela pode ter sido excluída ou não fazer parte desta tela.
+        </Alert>
+      ) : lista.isError ? (
         <Alert
           tone="error"
           title="Não foi possível carregar as transferências."
@@ -514,7 +535,7 @@ function VazioComOrientacao({
   return (
     <EmptyState
       title={`Nenhuma transferência entre as suas contas em ${mesPorExtenso(mes)}.`}
-      description="Transferências aparecem aqui quando um Pix entre as suas contas ou o pagamento de uma fatura é registrado como transferência — na importação, o app as detecta pelas palavras-chave das contas. Se os extratos já foram importados, reprocesse para reconhecer os pares."
+      description="Transferências aparecem aqui quando um Pix entre as suas contas é registrado como transferência — na importação, o app as detecta pelas palavras-chave das contas. Se os extratos já foram importados, reprocesse para reconhecer os pares."
       action={
         <div className={styles.acoesDoVazio}>
           <Button variant="primary" onClick={onImportar}>

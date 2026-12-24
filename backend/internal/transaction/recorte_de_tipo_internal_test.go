@@ -16,7 +16,7 @@ import (
 // correto. Elas existem para o dia em que ele deixar de estar — e um guarda
 // que ninguém consegue testar é um guarda que ninguém sabe se funciona.
 
-// janelaDeExemplo é a MESMA janela nas cinco opções, na forma em que o
+// janelaDeExemplo é a MESMA janela nas seis opções, na forma em que o
 // repositório a devolve: agregados líquidos do marcado, mais a linha CRUA por
 // kind.
 //
@@ -26,16 +26,19 @@ import (
 //	aporte ..... 1 linha (2.000,00), marcada
 //	transferência: 2 pernas (800,00 cada), com Uncategorized IGUAL a Count —
 //	é assim que a projeção crua devolve, e é a armadilha que o recorte evita.
+//	pagamento de fatura: 2 linhas (700,00), já somadas em ExpenseCents e com
+//	Uncategorized IGUAL a Count, pela mesma razão.
 func janelaDeExemplo() Summary {
 	return Summary{
 		IncomeCents:   5_100_00,
-		ExpenseCents:  330_00,
-		NetCents:      5_100_00 - 330_00,
-		Count:         8,
+		ExpenseCents:  1_030_00,
+		NetCents:      5_100_00 - 1_030_00,
+		Count:         10,
 		Uncategorized: 2,
 		InvestedCents: 2_000_00,
 		RedeemedCents: 500_00,
 		ByKind: []SummaryKindTotals{
+			{Kind: FlowCardPayment, Count: 2, TotalCents: 700_00, Uncategorized: 2},
 			{Kind: KindExpense, Count: 3, TotalCents: 2_330_00, Uncategorized: 1, MarkedTotalCents: 2_000_00, MarkedCount: 1},
 			{Kind: KindIncome, Count: 3, TotalCents: 5_600_00, Uncategorized: 1, MarkedTotalCents: 500_00, MarkedCount: 1},
 			{Kind: KindTransferIn, Count: 1, TotalCents: 800_00, Uncategorized: 1},
@@ -55,9 +58,10 @@ func TestRecortarResumoSegueATabelaNormativa(t *testing.T) {
 		expense       int64
 		uncategorized int64
 	}{
-		{grupo: "", count: 8, income: 5_100_00, expense: 330_00, uncategorized: 2},
+		{grupo: "", count: 10, income: 5_100_00, expense: 1_030_00, uncategorized: 2},
 		{grupo: KindGroupIncome, count: 2, income: 5_100_00, expense: 0, uncategorized: 1},
-		{grupo: KindGroupExpense, count: 2, income: 0, expense: 330_00, uncategorized: 1},
+		{grupo: KindGroupExpense, count: 4, income: 0, expense: 1_030_00, uncategorized: 1},
+		{grupo: KindGroupCardPayment, count: 2, income: 0, expense: 700_00, uncategorized: 0},
 		{grupo: KindGroupTransfer, count: 2, income: 0, expense: 0, uncategorized: 0},
 		{grupo: KindGroupInvestment, count: 2, income: 0, expense: 0, uncategorized: 0},
 	}
@@ -78,7 +82,7 @@ func TestRecortarResumoSegueATabelaNormativa(t *testing.T) {
 			assert.Equal(t, c.uncategorized, out.Uncategorized, "pendência")
 			assert.Equal(t, out.IncomeCents-out.ExpenseCents, out.NetCents, "a identidade do líquido")
 
-			// Os dois campos de reconciliação são os MESMOS nas cinco opções:
+			// Os dois campos de reconciliação são os MESMOS nas seis opções:
 			// eles descrevem o que SAIU de receita e despesa, não a janela
 			// (ADR-029e).
 			assert.Equal(t, int64(2_000_00), out.InvestedCents)
@@ -180,6 +184,14 @@ func TestConferirResumoRecusaOQueNaoPodeSerPublicado(t *testing.T) {
 		}},
 		"despesas publicando receita": {grupo: KindGroupExpense, montar: func(s Summary) Summary {
 			s.IncomeCents, s.NetCents = 1, 1-s.ExpenseCents
+			return s
+		}},
+		"pagamentos publicando receita": {grupo: KindGroupCardPayment, montar: func(s Summary) Summary {
+			s.IncomeCents, s.Uncategorized, s.NetCents = 1, 0, 1-s.ExpenseCents
+			return s
+		}},
+		"pagamentos publicando pendência": {grupo: KindGroupCardPayment, montar: func(s Summary) Summary {
+			s.IncomeCents, s.NetCents, s.Uncategorized = 0, -s.ExpenseCents, 1
 			return s
 		}},
 		"transferências publicando dinheiro": {grupo: KindGroupTransfer, montar: func(s Summary) Summary {

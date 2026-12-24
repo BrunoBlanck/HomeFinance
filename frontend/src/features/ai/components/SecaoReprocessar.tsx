@@ -19,6 +19,7 @@ import {
   executarPlano,
   type Falha,
   fraseDaPrevia,
+  fraseDePagamentos,
   fraseDoPasso,
   fraseDoQueFicou,
   fraseDoResultado,
@@ -299,7 +300,7 @@ export function SecaoReprocessar({ janela }: { janela: JanelaDeTrabalho }) {
                   className={styles.linhaDoLog}
                   key={`${concluido.passo.mes}-${concluido.passo.etapa}`}
                 >
-                  {fraseDoPasso(concluido.passo, concluido.quantidade)}
+                  {fraseDoPasso(concluido.passo, concluido.quantidade, concluido.pagamentos)}
                 </span>
               ))}
               {/* A frase final é ANUNCIADA sempre (é a live region), mas só
@@ -420,7 +421,13 @@ function AlertaDaPrevia({ erro, onTentarDeNovo }: { erro: unknown; onTentarDeNov
 
 // ------------------------------------------------------ tabela da prévia
 
-type LinhaDaPrevia = { mes: string; pares: number; categorizados: number; semCategoria: number }
+type LinhaDaPrevia = {
+  mes: string
+  pares: number
+  pagamentos: number
+  categorizados: number
+  semCategoria: number
+}
 
 const COLUNAS_DA_PREVIA: readonly Column<LinhaDaPrevia>[] = [
   {
@@ -435,7 +442,16 @@ const COLUNAS_DA_PREVIA: readonly Column<LinhaDaPrevia>[] = [
     header: 'Pares',
     align: 'end',
     width: 'min',
-    render: (linha) => <Numero valor={linha.pares} />,
+    // O pagamento de fatura é a segunda linha da célula, e não uma coluna: na
+    // maioria dos meses ele não existe (spec 0011).
+    render: (linha) => (
+      <>
+        <Numero valor={linha.pares} />
+        {linha.pagamentos > 0 ? (
+          <span className={styles.pagamentos}>{fraseDePagamentos(linha.pagamentos)}</span>
+        ) : null}
+      </>
+    ),
   },
   {
     key: 'categorizados',
@@ -462,12 +478,13 @@ function TabelaDaPrevia({ previa }: { previa: PreviaConsolidada }) {
     (p): LinhaDaPrevia => ({
       mes: p.mes,
       pares: p.transferencias.paired,
+      pagamentos: p.transferencias.cardPaymentsPaired,
       categorizados: p.categorizacao.categorized,
       semCategoria: p.categorizacao.unmatched,
     }),
   )
   const grupos = gruposDosSemPar(previa)
-  const haSobreposicao = previa.pares > 0 && previa.categorizados > 0
+  const haSobreposicao = previa.pares + previa.pagamentos > 0 && previa.categorizados > 0
 
   return (
     <>
@@ -486,8 +503,11 @@ function TabelaDaPrevia({ previa }: { previa: PreviaConsolidada }) {
       {haSobreposicao ? (
         <p className={styles.nota}>
           A categorização foi medida antes das transferências: uma perna de par que também bateria
-          com uma palavra-chave de categoria vira transferência e não é categorizada. O total real é
-          o da execução.
+          com uma palavra-chave de categoria{' '}
+          {previa.pagamentos > 0
+            ? 'vira transferência ou pagamento de fatura'
+            : 'vira transferência'}{' '}
+          e não é categorizada. O total real é o da execução.
         </p>
       ) : null}
       {grupos.length > 0 ? (
@@ -687,7 +707,7 @@ function gruposDosSemPar(previa: PreviaConsolidada): RowGroup<LinhaSemPar>[] {
 // ------------------------------------------------------------- resultado
 
 function temNumeros(total: TotalDaExecucao): boolean {
-  return total.pares > 0 || total.categorizados > 0
+  return !nadaAReprocessar(total)
 }
 
 /** O total REAL, numa `<dl>` (as linhas zeradas não aparecem), e os dois links
@@ -696,6 +716,7 @@ function temNumeros(total: TotalDaExecucao): boolean {
 function Resultado({ total, ultimoMes }: { total: TotalDaExecucao; ultimoMes: string }) {
   const linhas: Array<[string, number]> = [
     ['Pares de transferência', total.pares],
+    ['Pagamentos de fatura', total.pagamentos],
     ['Lançamentos categorizados', total.categorizados],
   ]
   const comValor = linhas.filter(([, quantidade]) => quantidade > 0)

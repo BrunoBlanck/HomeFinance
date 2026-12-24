@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/transaction"
 )
 
@@ -16,23 +15,21 @@ import (
 type Service struct {
 	ledger     Ledger
 	categories Categories
-	accounts   Accounts
 	lg         *slog.Logger
 }
 
 // NewService monta o serviço. O logger é usado APENAS para o aviso AGREGADO
-// de anomalia de dado (linha agregada cuja conta não está na lista da casa) —
-// um por requisição, com a contagem e uma amostra curta de ids, nunca centavos
-// e nunca nome de conta (docs/SEGURANCA.md §4).
-func NewService(ledger Ledger, categories Categories, accounts Accounts, lg *slog.Logger) *Service {
+// de anomalia de dado (fluxo que a consulta não deveria devolver) — um por
+// requisição, só com a contagem (docs/SEGURANCA.md §4).
+func NewService(ledger Ledger, categories Categories, lg *slog.Logger) *Service {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	return &Service{ledger: ledger, categories: categories, accounts: accounts, lg: lg}
+	return &Service{ledger: ledger, categories: categories, lg: lg}
 }
 
 // Summary responde GET /api/v1/dashboard: os três números do mês numa chamada
-// só (spec 0008, ADR-031).
+// só (spec 0008, ADR-031), todos da movimentação (spec 0011).
 //
 // Ordem das guardas — nada vai ao banco com entrada não validada:
 //
@@ -43,12 +40,11 @@ func NewService(ledger Ledger, categories Categories, accounts Accounts, lg *slo
 //     GET /transactions e de GET /reports/by-category, para as três telas
 //     recusarem exatamente as mesmas strings. Nada é normalizado;
 //  3. taxonomia da casa (as categorias que marcam investimento);
-//  4. contas da casa (quais são cartão de crédito);
-//  5. só então a agregação.
+//  4. só então a agregação.
 //
-// Os passos 3 e 4 vêm ANTES da consulta porque é deles que sai o conjunto que
-// entra no `IN (?)` — e esse conjunto é SEMPRE da casa do token, que é o que
-// impede um id de outra casa de chegar ao WHERE (docs/SEGURANCA.md §2).
+// O passo 3 vem ANTES da consulta porque é dele que sai o conjunto que entra
+// no `IN (?)` — e esse conjunto é SEMPRE da casa do token, que é o que impede
+// um id de outra casa de chegar ao WHERE (docs/SEGURANCA.md §2).
 func (s *Service) Summary(ctx context.Context, ator Actor, in SummaryInput) (SummaryView, error) {
 	householdID := ator.HouseholdID
 	if householdID == "" {
@@ -62,30 +58,24 @@ func (s *Service) Summary(ctx context.Context, ator Actor, in SummaryInput) (Sum
 	if err != nil {
 		return SummaryView{}, err
 	}
-	contas, err := s.carregarContas(ctx, householdID)
-	if err != nil {
-		return SummaryView{}, err
-	}
 
 	// UMA consulta para os três números. Conjunto VAZIO não é erro: a casa que
-	// ainda não marca investimento recebe a consulta de quatro colunas, e
-	// `IN ()` nunca é emitido (ADR-029f).
-	rows, err := s.ledger.SumMonthByKindAndAccount(ctx, householdID, in.Month, marcadas)
+	// ainda não marca investimento recebe a consulta sem as colunas
+	// condicionais, e `IN ()` nunca é emitido (ADR-029f).
+	rows, err := s.ledger.SumMonthByFlow(ctx, householdID, in.Month, marcadas)
 	if err != nil {
 		return SummaryView{}, fmt.Errorf("resumindo o mês do painel: %w", err)
 	}
 
-	// O teto é ESTRUTURAL: `GROUP BY kind, account_id` sobre dois kinds não
-	// pode passar de 2 × as contas da casa, e o teto de contas é REAL porque
-	// conta com lançamento não pode ser excluída (o UsageChecker responde
-	// 422). Mais linhas do que isso é banco em estado que a aplicação não
-	// produz — falha FECHADA, com a CONTAGEM no log e nada mais.
-	if len(rows) > 2*account.MaxPerHousehold {
+	// O teto é ESTRUTURAL: são três fluxos. Mais linhas do que isso é a
+	// consulta em estado que a aplicação não produz — falha FECHADA, com a
+	// CONTAGEM no log e nada mais.
+	if len(rows) > maxFluxos {
 		return SummaryView{}, fmt.Errorf("%w: %d linhas (teto %d)",
-			errTooManyRows, len(rows), 2*account.MaxPerHousehold)
+			errTooManyRows, len(rows), maxFluxos)
 	}
 
-	acumulado, anom, err := dobrar(rows, contas)
+	acumulado, anom, err := dobrar(rows)
 	// UM aviso por requisição, depois da dobra — inclusive quando ela falhou,
 	// porque a anomalia que a antecedeu é parte do diagnóstico. Avisar por
 	// LINHA seria amplificação de log: quem tem o token recarrega a home e
@@ -95,11 +85,15 @@ func (s *Service) Summary(ctx context.Context, ator Actor, in SummaryInput) (Sum
 		return SummaryView{}, err
 	}
 
-	// As duas contagens de estado vazio nascem de `len()` de listas com teto
-	// de domínio (≤ 50 contas, ≤ 200 categorias): a conversão para int64 — que
-	// o DTO usa para ter UM só tipo inteiro — não tem como estourar.
-	return acumulado.publicar(in.Month, contas.cartoesVivos, int64(len(marcadas)))
+	// A contagem de estado vazio nasce de `len()` de uma lista com teto de
+	// domínio (≤ 200 categorias): a conversão para int64 — que o DTO usa para
+	// ter UM só tipo inteiro — não tem como estourar.
+	return acumulado.publicar(in.Month, int64(len(marcadas)))
 }
+
+// maxFluxos é quantas linhas a agregação por fluxo pode ter: receita, despesa e
+// pagamento de fatura.
+const maxFluxos = 3
 
 // categoriasMarcadas devolve os ids das categorias da casa que MARCAM um
 // lançamento como aporte ou resgate.
@@ -141,70 +135,19 @@ func (s *Service) categoriasMarcadas(ctx context.Context, householdID string) ([
 	return ordenados(conjunto), nil
 }
 
-// contas é o que o painel precisa saber sobre as contas da casa.
-type contas struct {
-	// todas é o conjunto de ids da casa. Serve para reconhecer a ANOMALIA:
-	// uma linha agregada cuja conta não está aqui.
-	todas map[string]struct{}
-
-	// cartoes são os ids de tipo credit_card, ARQUIVADOS INCLUÍDOS — o gasto
-	// de um cartão arquivado continua sendo gasto daquele mês.
-	cartoes map[string]struct{}
-
-	// cartoesVivos conta os cartões NÃO arquivados, e é um critério
-	// deliberadamente DIFERENTE do de `cartoes` (critério 12 da spec): este
-	// número responde "você tem um cartão cadastrado?", e é ele que deixa a
-	// tela distinguir "não tem cartão" de "tem cartão e não gastou".
-	cartoesVivos int64
-}
-
-// carregarContas lê as contas da casa do TOKEN e monta os dois critérios de
-// cartão.
-//
-// includeArchived é TRUE pelo motivo do parágrafo acima: os dois usos da mesma
-// lista são diferentes de propósito, e pedir a lista sem as arquivadas faria o
-// gasto do cartão encolher no mês em que alguém arquivasse um cartão — isto é,
-// mudaria o passado.
-func (s *Service) carregarContas(ctx context.Context, householdID string) (contas, error) {
-	lista, err := s.accounts.List(ctx, householdID, true)
-	if err != nil {
-		return contas{}, fmt.Errorf("carregando contas da casa: %w", err)
-	}
-	c := contas{
-		todas:   make(map[string]struct{}, len(lista)),
-		cartoes: make(map[string]struct{}, len(lista)),
-	}
-	for i := range lista {
-		a := lista[i]
-		// Mesma reconferência de casa das categorias, e pelo mesmo motivo.
-		if a.HouseholdID != householdID || a.ID == "" {
-			continue
-		}
-		c.todas[a.ID] = struct{}{}
-		if a.Kind != account.KindCreditCard {
-			continue
-		}
-		c.cartoes[a.ID] = struct{}{}
-		if a.ArchivedAt == nil {
-			c.cartoesVivos++
-		}
-	}
-	return c, nil
-}
-
 // --- a dobra ---------------------------------------------------------------
 
-// acumulador guarda os números do mês enquanto as ≤ 100 linhas agregadas são
+// acumulador guarda os números do mês enquanto as linhas agregadas são
 // percorridas. Tudo aqui é BRUTO: nenhuma subtração acontece durante a dobra.
 type acumulador struct {
 	receitaBruta, receitaCnt  int64
 	resgates, resgatesCnt     int64
+	despesaBruta, despesaCnt  int64
 	aportes, aportesCnt       int64
-	cartaoBruto, cartaoCnt    int64
-	cartaoMarc, cartaoMarcCnt int64
+	pagamentos, pagamentosCnt int64
 }
 
-// dobrar transforma as linhas `(kind, conta)` nos acumuladores do mês.
+// dobrar transforma as linhas por fluxo nos acumuladores do mês.
 //
 // # A desigualdade é VERIFICADA linha a linha, nunca confiada
 //
@@ -212,15 +155,15 @@ type acumulador struct {
 // `amount_cents ≥ 0` é invariante do caminho de ESCRITA (ValidateAmount) e
 // porque `COUNT(*)` não é negativo — duas propriedades que ESTE código não
 // controla. Violá-la é banco adulterado, e o painel publica `minimum: 0` em
-// quatro dos seus números: falha FECHADA (500 genérico, contagens no log,
-// nenhum número inventado). Clampar em silêncio esconderia a corrupção E ainda
-// publicaria um número errado (ADR-029 j.1).
+// todos os seus números menos o líquido: falha FECHADA (500 genérico, contagens
+// no log, nenhum número inventado). Clampar em silêncio esconderia a corrupção
+// E ainda publicaria um número errado (ADR-029 j.1).
 //
-// # O fluxo vem do KIND DO LANÇAMENTO, nunca da natureza da categoria
+// # Aporte ou resgate vem do KIND DO LANÇAMENTO, nunca da natureza da categoria
 //
 // `expense` marcado é APORTE (saiu da conta) e `income` marcado é RESGATE
 // (entrou) — que é o que o extrato diz (ADR-029d).
-func dobrar(rows []KindAccountTotals, c contas) (acumulador, anomalias, error) {
+func dobrar(rows []FlowTotals) (acumulador, anomalias, error) {
 	var acc acumulador
 	var anom anomalias
 
@@ -235,20 +178,8 @@ func dobrar(rows []KindAccountTotals, c contas) (acumulador, anomalias, error) {
 				errTotalsOutOfRange, i+1, len(rows))
 		}
 
-		// Conta que não está na lista da casa é ANOMALIA de dado, e falha
-		// ABERTA (molde do ADR-027f): ela simplesmente não é cartão, e o
-		// dinheiro continua contando na receita se a linha for receita.
-		// Descartar a linha sumiria com dinheiro por causa de um id órfão;
-		// tratá-la como cartão inventaria um cartão. O aviso é agregado.
-		ehCartao := false
-		if _, ok := c.todas[row.AccountID]; !ok {
-			anom.contaFora(row.AccountID)
-		} else if _, ok := c.cartoes[row.AccountID]; ok {
-			ehCartao = true
-		}
-
 		var ok bool
-		switch row.Kind {
+		switch row.Flow {
 		case transaction.KindIncome:
 			ok = acumular(&acc.receitaBruta, row.TotalCents) &&
 				acumular(&acc.receitaCnt, row.Count) &&
@@ -256,23 +187,25 @@ func dobrar(rows []KindAccountTotals, c contas) (acumulador, anomalias, error) {
 				acumular(&acc.resgatesCnt, row.MarkedCount)
 
 		case transaction.KindExpense:
-			ok = acumular(&acc.aportes, row.MarkedTotalCents) &&
+			ok = acumular(&acc.despesaBruta, row.TotalCents) &&
+				acumular(&acc.despesaCnt, row.Count) &&
+				acumular(&acc.aportes, row.MarkedTotalCents) &&
 				acumular(&acc.aportesCnt, row.MarkedCount)
-			if ok && ehCartao {
-				ok = acumular(&acc.cartaoBruto, row.TotalCents) &&
-					acumular(&acc.cartaoCnt, row.Count) &&
-					acumular(&acc.cartaoMarc, row.MarkedTotalCents) &&
-					acumular(&acc.cartaoMarcCnt, row.MarkedCount)
-			}
+
+		case transaction.FlowCardPayment:
+			// Entra inteiro na despesa, e a parte marcada é ignorada de
+			// propósito: pagamento não tem categoria, então não é aporte. O
+			// relatório decide igual — olha o fluxo antes da categoria.
+			ok = acumular(&acc.pagamentos, row.TotalCents) &&
+				acumular(&acc.pagamentosCnt, row.Count)
 
 		default:
-			// Não pode acontecer: a consulta lê `kind IN (income, expense)`, e
-			// é isso que torna ESTRUTURAL o corte da transferência interna
-			// (ADR-016). Se acontecesse, ficar de fora dos dois baldes é o
-			// comportamento seguro — uma perna `transfer_in` somada ao gasto
-			// do cartão faria PAGAR a fatura parecer um gasto novo. Entra no
-			// aviso agregado, sem id: o kind é enum fechado.
-			anom.kindInesperado++
+			// Não pode acontecer: a consulta só lê receita, despesa e
+			// pagamento de fatura, e é isso que torna ESTRUTURAL o corte das
+			// demais transferências (ADR-016). Se acontecesse, ficar de fora
+			// de todo número é o comportamento seguro. Entra no aviso
+			// agregado, só como contagem.
+			anom.fluxoInesperado++
 			ok = true
 		}
 		if !ok {
@@ -283,7 +216,7 @@ func dobrar(rows []KindAccountTotals, c contas) (acumulador, anomalias, error) {
 	return acc, anom, nil
 }
 
-// publicar fecha os nove campos da resposta.
+// publicar fecha os oito campos da resposta.
 //
 // # As quatro subtrações de `total − marcado`
 //
@@ -305,7 +238,7 @@ func dobrar(rows []KindAccountTotals, c contas) (acumulador, anomalias, error) {
 // precisa de guarda nenhuma. ⚠️ NÃO a "conserte" com somaSegura nem com
 // diferencaConferida: as duas recusam resultado negativo, e recusar o negativo
 // aqui quebraria exatamente o número que a feature existe para mostrar.
-func (a acumulador) publicar(month string, cartoesVivos, categoriasMarcadas int64) (SummaryView, error) {
+func (a acumulador) publicar(month string, categoriasMarcadas int64) (SummaryView, error) {
 	receita, ok := diferencaConferida(a.receitaBruta, a.resgates)
 	if !ok {
 		return SummaryView{}, fmt.Errorf("%w: receita menos resgates", errTotalsOutOfRange)
@@ -314,13 +247,17 @@ func (a acumulador) publicar(month string, cartoesVivos, categoriasMarcadas int6
 	if !ok {
 		return SummaryView{}, fmt.Errorf("%w: contagem de receita menos resgates", errTotalsOutOfRange)
 	}
-	cartao, ok := diferencaConferida(a.cartaoBruto, a.cartaoMarc)
+	despesa, ok := diferencaConferida(a.despesaBruta, a.aportes)
 	if !ok {
-		return SummaryView{}, fmt.Errorf("%w: cartão menos aportes em cartão", errTotalsOutOfRange)
+		return SummaryView{}, fmt.Errorf("%w: despesa menos aportes", errTotalsOutOfRange)
 	}
-	cartaoCnt, ok := diferencaConferida(a.cartaoCnt, a.cartaoMarcCnt)
+	despesaCnt, ok := diferencaConferida(a.despesaCnt, a.aportesCnt)
 	if !ok {
-		return SummaryView{}, fmt.Errorf("%w: contagem de cartão menos aportes em cartão", errTotalsOutOfRange)
+		return SummaryView{}, fmt.Errorf("%w: contagem de despesa menos aportes", errTotalsOutOfRange)
+	}
+	// O pagamento de fatura é despesa da movimentação (spec 0011).
+	if !acumular(&despesa, a.pagamentos) || !acumular(&despesaCnt, a.pagamentosCnt) {
+		return SummaryView{}, fmt.Errorf("%w: despesa mais pagamentos de fatura", errTotalsOutOfRange)
 	}
 	// SOMA, e não diferença: investmentCount é quantos lançamentos formaram o
 	// líquido — um aporte e um resgate são DOIS lançamentos, mesmo quando se
@@ -334,11 +271,10 @@ func (a acumulador) publicar(month string, cartoesVivos, categoriasMarcadas int6
 		Month:                   month,
 		IncomeCents:             receita,
 		IncomeCount:             receitaCnt,
-		CreditCardExpenseCents:  cartao,
-		CreditCardExpenseCount:  cartaoCnt,
+		ExpenseCents:            despesa,
+		ExpenseCount:            despesaCnt,
 		InvestmentNetCents:      a.aportes - a.resgates,
 		InvestmentCount:         investimentoCnt,
-		CreditCardAccountCount:  cartoesVivos,
 		InvestmentCategoryCount: categoriasMarcadas,
 	}, nil
 }
@@ -410,51 +346,20 @@ func ordenados(conjunto map[string]struct{}) []string {
 
 // --- anomalias de dado -----------------------------------------------------
 
-// maxAmostraAnomalia é o teto de ids DISTINTOS no aviso. O aviso é um só por
-// requisição, e uma amostra curta basta para investigar — a contagem já diz o
-// tamanho do estrago.
-const maxAmostraAnomalia = 5
-
-// anomalias acumula, durante a dobra, o que a API não produz (só banco
-// adulterado ou restauração parcial chega aqui). Guarda CONTAGENS e ids —
-// nunca centavos, nunca nome de conta, nunca a consulta.
+// anomalias acumula, durante a dobra, o que a consulta não deveria devolver.
+// Guarda só CONTAGEM — nunca centavos nem a consulta.
 type anomalias struct {
-	// contaDesconhecida: a linha agregada aponta uma conta que não está na
-	// lista DESTA casa. A linha continua contando na receita; cartão ela não
-	// é.
-	contaDesconhecida int64
-
-	// kindInesperado: a agregação devolveu um kind fora de income/expense, que
-	// o WHERE da consulta torna impossível. Sem id e sem amostra: o kind é
-	// enum fechado e a linha não entra em número nenhum.
-	kindInesperado int64
-
-	amostraConta []string
-}
-
-func (an *anomalias) contaFora(id string) {
-	an.contaDesconhecida++
-	// Busca linear barata de propósito: a amostra tem no máximo 5 elementos.
-	if len(an.amostraConta) >= maxAmostraAnomalia || slices.Contains(an.amostraConta, id) {
-		return
-	}
-	an.amostraConta = append(an.amostraConta, id)
+	// fluxoInesperado: a agregação devolveu um fluxo fora de receita, despesa e
+	// pagamento de fatura. A linha não entra em número nenhum.
+	fluxoInesperado int64
 }
 
 // avisar emite, no máximo, UM registro por requisição — a alternativa (um por
 // linha) é amplificação de log a custo zero para quem tem o token.
 func (an anomalias) avisar(lg *slog.Logger) {
-	total := an.contaDesconhecida + an.kindInesperado
-	if total == 0 {
+	if an.fluxoInesperado == 0 {
 		return
 	}
-	attrs := []any{
-		slog.Int64("anomalias", total),
-		slog.Int64("conta_desconhecida", an.contaDesconhecida),
-		slog.Int64("kind_inesperado", an.kindInesperado),
-	}
-	if len(an.amostraConta) > 0 {
-		attrs = append(attrs, slog.Any("amostra_conta_desconhecida", an.amostraConta))
-	}
-	lg.Warn("resumo do painel encontrou linhas com conta inconsistente", attrs...)
+	lg.Warn("resumo do painel encontrou linhas de fluxo inesperado",
+		slog.Int64("fluxo_inesperado", an.fluxoInesperado))
 }

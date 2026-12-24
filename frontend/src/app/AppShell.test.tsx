@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppRouter } from './router'
@@ -38,6 +38,14 @@ const VAZIO = {
   accounts: { items: [], totalBalanceCents: 0 },
   categories: { expense: [], income: [] },
   relatorio: { month: '2026-03', kind: 'expense', totalCents: 0, count: 0, items: [] },
+  gastosNoCartao: {
+    month: '2026-03',
+    totalCents: 0,
+    count: 0,
+    items: [],
+    credits: { totalCents: 0, count: 0 },
+  },
+  comprasNoCartao: { items: [], nextCursor: null, summary: { totalCents: 0, count: 0 } },
 }
 
 function rotearApi(corpoDaSessao: unknown = sessao()) {
@@ -48,6 +56,12 @@ function rotearApi(corpoDaSessao: unknown = sessao()) {
     if (caminho === '/categories') return Promise.resolve(jsonResponse(200, VAZIO.categories))
     if (caminho === '/reports/by-category') {
       return Promise.resolve(jsonResponse(200, VAZIO.relatorio))
+    }
+    if (caminho === '/card/reports/by-category') {
+      return Promise.resolve(jsonResponse(200, VAZIO.gastosNoCartao))
+    }
+    if (caminho === '/card/transactions') {
+      return Promise.resolve(jsonResponse(200, VAZIO.comprasNoCartao))
     }
     return Promise.resolve(jsonResponse(200, {}))
   })
@@ -104,6 +118,8 @@ describe('AppShell', () => {
       'Transferências',
       'Investimentos',
       'Relatórios',
+      // Cartão entrou com a spec 0011, entre o movimento e o cadastro.
+      'Cartão',
       'Contas',
       'Categorias',
       // `IA` é o ÚLTIMO, e é o primeiro item do grupo "ferramentas" (spec 0010
@@ -202,6 +218,38 @@ describe('AppShell', () => {
     await user.click(screen.getByRole('button', { name: /Próximo mês/ }))
     await waitFor(() => expect(router.state.location.search).toEqual({ mes: '2026-04' }))
     expect(screen.getByRole('link', { name: 'Relatórios' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('Cartão leva o mês e fica marcado também na lista de compras', async () => {
+    rotearApi()
+    const user = userEvent.setup()
+    const router = renderApp('/contas?mes=2026-03')
+
+    await screen.findByText('Casa de Bruno')
+    const cartao = screen.getByRole('link', { name: 'Cartão' })
+    expect(cartao).toHaveAttribute('href', '/cartao?mes=2026-03')
+    await user.click(cartao)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Gastos no cartão' })).toHaveFocus()
+
+    await act(() => router.navigate({ to: '/cartao/compras', search: { mes: '2026-03' } }))
+    await screen.findByRole('heading', { level: 1, name: 'Compras no cartão' })
+    expect(screen.getByRole('link', { name: 'Cartão' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  /** A barra do celular continua com sete células: quem cede é `Categorias`, e
+   *  `IA` já não tinha a dela. A media query se confere no navegador; aqui, que
+   *  só esses dois itens levam a classe que os tira da barra. */
+  it('só Categorias e IA saem da barra do celular', async () => {
+    rotearApi()
+    renderApp()
+
+    await screen.findByText('Casa de Bruno')
+    const nav = screen.getByRole('navigation', { name: 'Seções do aplicativo' })
+    const foraDaBarra = within(nav)
+      .getAllByRole('link')
+      .filter((link) => link.closest('li')?.className)
+      .map((link) => link.getAttribute('aria-label'))
+    expect(foraDaBarra).toEqual(['Categorias', 'IA'])
   })
 
   it('respeita o mês que veio na URL', async () => {

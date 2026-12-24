@@ -212,8 +212,8 @@ async function enviarExtrato(
     page.getByRole('heading', { level: 1, name: 'Importar extrato ou fatura' }),
   ).toBeVisible()
 
-  await page.getByLabel('Conta de destino').selectOption({ label: conta })
-  await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+  await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: conta })
+  await page.getByLabel('Arquivo do extrato').setInputFiles({
     name: nome,
     mimeType: 'text/csv',
     buffer: extratoCSV(linhas, mes),
@@ -487,7 +487,7 @@ test.describe('transferências detectadas, vínculo e /transferencias', () => {
       page.getByRole('heading', { level: 1, name: 'Importação concluída' }),
     ).toBeVisible()
     await expect(
-      page.getByRole('status').filter({ hasText: '2 transferências registradas' }),
+      page.getByRole('status').filter({ hasText: '2 transferências ou pagamentos de fatura registrados' }),
     ).toBeVisible()
   })
 
@@ -990,7 +990,7 @@ test.describe('reprocessar transferências', () => {
     await page.goto(`/transferencias?mes=${MES_REPROCESSAR}`)
     await page.getByRole('button', { name: 'Reprocessar transferências' }).first().click()
     const deNovo = page.locator('dialog[open]')
-    await expect(deNovo.getByText('Nenhum par para reconhecer em junho de 2026.')).toBeVisible()
+    await expect(deNovo.getByText('Nada para reconhecer em junho de 2026.')).toBeVisible()
     const nada = deNovo.getByRole('button', { name: 'Nada a converter' })
     await expect(nada).toHaveAttribute('aria-disabled', 'true')
     expect(await nada.evaluate((botao) => (botao as HTMLButtonElement).disabled)).toBe(false)

@@ -76,6 +76,8 @@ function previa(over: Record<string, unknown> = {}) {
         matchScore: 88,
       },
     ],
+    cardPaymentsPaired: 0,
+    cardPayments: [],
     unpairedItems: [
       {
         id: 'u-1',

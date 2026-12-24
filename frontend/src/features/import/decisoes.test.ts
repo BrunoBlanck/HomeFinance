@@ -349,6 +349,7 @@ describe('contarRevisao', () => {
       ignorados: 2,
       restaurados: 0,
       transferencias: 0,
+      pagamentos: 0,
       vinculadas: 0,
       bloqueadas: 1,
     })
@@ -365,7 +366,8 @@ describe('contarRevisao', () => {
       vaoEntrar: 4,
       ignorados: 1,
       restaurados: 1,
-      transferencias: 1,
+      transferencias: 0,
+      pagamentos: 1,
       vinculadas: 0,
       bloqueadas: 1,
     })
@@ -390,6 +392,7 @@ describe('contarRevisao', () => {
       ignorados: 1,
       restaurados: 0,
       transferencias: 0,
+      pagamentos: 0,
       vinculadas: 1,
       bloqueadas: 0,
     })
@@ -409,6 +412,7 @@ describe('rotuloDoConfirmar', () => {
     ignorados: 0,
     restaurados: 0,
     transferencias: 0,
+    pagamentos: 0,
     vinculadas: 0,
     bloqueadas: 0,
   }
@@ -456,6 +460,7 @@ describe('nuanceDaConfirmacao', () => {
     ignorados: 0,
     restaurados: 0,
     transferencias: 0,
+    pagamentos: 0,
     vinculadas: 0,
     bloqueadas: 0,
   }
@@ -487,5 +492,22 @@ describe('nuanceDaConfirmacao', () => {
     expect(nuanceDaConfirmacao({ ...base, restaurados: 1, transferencias: 1, vinculadas: 1 })).toBe(
       'Inclui 1 lançamento restaurado, 1 transferência e 1 vínculo a transferência já registrada.',
     )
+  })
+})
+
+describe('pagamento de fatura (spec 0011)', () => {
+  const fatura = linha({
+    id: 'fatura',
+    status: 'pagamento_de_fatura',
+    defaultAction: 'skip',
+    allowedActions: ['skip', 'transfer', 'import'],
+  })
+
+  it('registrá-lo conta como pagamento, não como transferência', () => {
+    const contagem = contarRevisao([fatura], {
+      fatura: { acao: 'transfer', contraparteId: 'cartao' },
+    })
+    expect(contagem).toMatchObject({ vaoEntrar: 1, transferencias: 0, pagamentos: 1 })
+    expect(nuanceDaConfirmacao(contagem)).toBe('Inclui 1 pagamento de fatura.')
   })
 })

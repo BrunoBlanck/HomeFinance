@@ -32,6 +32,20 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* A linha que o servidor recusou. Em --ink, e não --ink-muted: é a única
+     evidência da tela que pede uma ação antes de continuar. Sem cor de status,
+     como toda marcação de duplicata daqui. */
+  .repetido {
+    display: block;
+    max-inline-size: 60ch;
+    margin-block-start: var(--space-1);
+    font-size: var(--text-13);
+    line-height: 1.4;
+    color: var(--ink);
+    white-space: normal;
+    font-variant-numeric: tabular-nums;
+  }
+
   /* Segunda linha da descrição: existe só onde a coluna Categoria foi
      escondida pelo DataTable (abaixo de 40rem). A sugestão VAI ser gravada —
      esconder a coluna só é honesto quando o dado reaparece em outro lugar.

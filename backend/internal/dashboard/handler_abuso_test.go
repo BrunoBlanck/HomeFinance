@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/dashboard"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/httpserver"
@@ -35,15 +34,15 @@ import (
 
 // --- dublês PROIBIDOS (critério 14) ---------------------------------------
 
-// Os três dublês abaixo não devolvem zeros: eles FALHAM o teste. É a diferença
+// Os dois dublês abaixo não devolvem zeros: eles FALHAM o teste. É a diferença
 // entre "nenhuma consulta foi registrada" e "nenhuma consulta aconteceu" — a
 // primeira sobrevive a um contador que ninguém incrementa mais.
 
 type ledgerProibido struct{ t *testing.T }
 
-func (l ledgerProibido) SumMonthByKindAndAccount(_ context.Context, householdID, competenceMonth string,
+func (l ledgerProibido) SumMonthByFlow(_ context.Context, householdID, competenceMonth string,
 	_ []string,
-) ([]dashboard.KindAccountTotals, error) {
+) ([]dashboard.FlowTotals, error) {
 	l.t.Helper()
 	l.t.Errorf("a agregação do painel foi ao banco sem sessão (casa=%q, mês=%q)", householdID, competenceMonth)
 	return nil, nil
@@ -57,19 +56,11 @@ func (c categoriasProibidas) List(_ context.Context, householdID string, _ bool)
 	return nil, nil
 }
 
-type contasProibidas struct{ t *testing.T }
-
-func (c contasProibidas) List(_ context.Context, householdID string, _ bool) ([]account.Account, error) {
-	c.t.Helper()
-	c.t.Errorf("as contas foram lidas sem sessão (casa=%q)", householdID)
-	return nil, nil
-}
-
 // handlerProibido monta a rota sobre dublês que falham ao serem chamados.
 func handlerProibido(t *testing.T) *dashboard.Handler {
 	t.Helper()
 	lg := logging.Discard()
-	svc := dashboard.NewService(ledgerProibido{t}, categoriasProibidas{t}, contasProibidas{t}, lg)
+	svc := dashboard.NewService(ledgerProibido{t}, categoriasProibidas{t}, lg)
 	return dashboard.NewHandler(svc, lg)
 }
 
@@ -144,7 +135,6 @@ func TestQAMesMalformadoEh400SemNormalizarNada(t *testing.T) {
 			// E, sobretudo: nada foi ao banco.
 			assert.Empty(t, a.ledger.chamadas, "mês malformado não pode chegar à consulta")
 			assert.Empty(t, a.cats.chamadas)
-			assert.Empty(t, a.contas.chamadas)
 		})
 	}
 }
@@ -235,10 +225,9 @@ func TestQAChaveMonthRepetidaNaoInventaMes(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), "2026-1")
 			assert.NotContains(t, rec.Body.String(), "2026-09")
 
-			// E nada foi ao banco — nem a taxonomia, nem as contas.
+			// E nada foi ao banco — nem a taxonomia.
 			assert.Empty(t, a.ledger.chamadas, "URL ambígua não pode chegar à consulta")
 			assert.Empty(t, a.cats.chamadas)
-			assert.Empty(t, a.contas.chamadas)
 		})
 	}
 }
@@ -375,6 +364,8 @@ func TestQAParametrosAlheiosSaoInertesByteAByte(t *testing.T) {
 		"accountId":          "&accountId=conta-da-outra",
 		"categoryId":         "&categoryId=cat-da-outra",
 		"kind":               "&kind=transfer_in",
+		"accountGroup":       "&accountGroup=credit",
+		"scope":              "&scope=card",
 		"includeArchived":    "&includeArchived=false",
 		"limit":              "&limit=0",
 		"SQL no householdId": "&householdId=%27+OR+1%3D1+--",
@@ -386,7 +377,6 @@ func TestQAParametrosAlheiosSaoInertesByteAByte(t *testing.T) {
 	// A resposta de referência: o MESMO cenário, sem sujeira nenhuma.
 	base := novoHTTPAmbiente(t)
 	base.casaComum()
-	base.conta(outraCasa, "conta-da-outra", account.KindCreditCard, false)
 	base.categoria(outraCasa, "cat-da-outra", category.KindInvestment, false)
 	base.ledger.rows = linhasDoMesComum()
 	recBase := base.chamar(t, minhaCasa, "/api/v1/dashboard?month="+mes)
@@ -398,7 +388,6 @@ func TestQAParametrosAlheiosSaoInertesByteAByte(t *testing.T) {
 			t.Parallel()
 			a := novoHTTPAmbiente(t)
 			a.casaComum()
-			a.conta(outraCasa, "conta-da-outra", account.KindCreditCard, false)
 			a.categoria(outraCasa, "cat-da-outra", category.KindInvestment, false)
 			a.ledger.rows = linhasDoMesComum()
 
@@ -478,12 +467,13 @@ func TestQAHandlerNaoEscreveEmMetodoInesperado(t *testing.T) {
 
 // linhasDoMesComum é o mesmo mês em todos os cenários de abuso: um mês com os
 // três números diferentes de zero, para uma resposta alterada ser visível.
-func linhasDoMesComum() []dashboard.KindAccountTotals {
-	return []dashboard.KindAccountTotals{
-		{Kind: "income", AccountID: contaCorrente, Count: 4, TotalCents: 535_000,
+func linhasDoMesComum() []dashboard.FlowTotals {
+	return []dashboard.FlowTotals{
+		{Flow: "income", Count: 4, TotalCents: 535_000,
 			MarkedCount: 1, MarkedTotalCents: 35_000},
-		{Kind: "expense", AccountID: cartao, Count: 3, TotalCents: 280_000,
+		{Flow: "expense", Count: 3, TotalCents: 280_000,
 			MarkedCount: 1, MarkedTotalCents: 200_000},
+		{Flow: "card_payment", Count: 1, TotalCents: 92_000},
 	}
 }
 

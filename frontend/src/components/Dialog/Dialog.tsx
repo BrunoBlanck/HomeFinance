@@ -8,6 +8,9 @@ type DialogProps = {
   onClose: () => void
   title: string
   description?: string | undefined
+  /** Id de um texto do corpo que também descreve o diálogo — a consequência de
+   *  uma ação destrutiva, que precisa ser lida ao abrir. Soma-se à `description`. */
+  describedBy?: string | undefined
   /** Rodapé — normalmente as ações. Fica fora do `children` para que o corpo
    *  possa rolar sem levar os botões junto. */
   footer?: ReactNode | undefined
@@ -24,7 +27,15 @@ type DialogProps = {
  *
  *  O que continua sendo nosso: rotular (`aria-labelledby`), fechar no clique no
  *  backdrop, e devolver o foco ao elemento que abriu. */
-export function Dialog({ open, onClose, title, description, footer, children }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  description,
+  describedBy,
+  footer,
+  children,
+}: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
   const abridorRef = useRef<Element | null>(null)
   const rawId = useId()
@@ -66,7 +77,9 @@ export function Dialog({ open, onClose, title, description, footer, children }: 
       ref={ref}
       className={styles.dialog}
       aria-labelledby={tituloId}
-      aria-describedby={description ? descricaoId : undefined}
+      aria-describedby={
+        [description ? descricaoId : undefined, describedBy].filter(Boolean).join(' ') || undefined
+      }
       onClick={(event) => {
         // Clique no backdrop fecha. O alvo é o próprio <dialog> apenas quando
         // o clique caiu na área de fundo — dentro do conteúdo, o alvo é outro.

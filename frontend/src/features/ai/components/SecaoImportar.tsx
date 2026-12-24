@@ -6,7 +6,7 @@ import { Button } from '@/components/Button/Button'
 import { DataTable } from '@/components/DataTable/DataTable'
 import { Panel } from '@/components/Panel/Panel'
 import { TextArea } from '@/components/TextArea/TextArea'
-import { contasQueryOptions } from '@/lib/accounts'
+import { contasDeMovimentacao, contasQueryOptions } from '@/lib/accounts'
 import { categoriasQueryOptions } from '@/lib/categories'
 import { isConflict, messageForError } from '@/lib/errors'
 import { aplicarImportacao, conferirImportacao } from '../api/aiImport'
@@ -431,7 +431,9 @@ export function SecaoImportar({ janela }: { janela: JanelaDeTrabalho }) {
                 onAlternar={alternar}
                 onMarcarTodas={marcarTodas}
                 arvore={arvore.data}
-                contas={contas.data?.items ?? []}
+                // `/ia` é só movimentação: a palavra que já é de um cartão cai em
+                // "já está em outra conta", sem o nome dele (spec 0011).
+                contas={contasDeMovimentacao(contas.data?.items ?? [])}
               />
             ) : null}
 

@@ -64,6 +64,7 @@ func TestSummaryTiraOMarcadoDeReceitaEDespesaSemMudarContagem(t *testing.T) {
 		marcadas := []string{cdb.ID, resgate.ID}
 
 		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mes, InvestmentCategoryIDs: marcadas,
 		})
 		require.NoError(t, err)
@@ -78,7 +79,7 @@ func TestSummaryTiraOMarcadoDeReceitaEDespesaSemMudarContagem(t *testing.T) {
 
 		// A mesma janela SEM o conjunto: os números voltam a ser os de antes do
 		// E7. É a prova de que a marcação é do conjunto, não do dado.
-		antes, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{CompetenceMonth: mes})
+		antes, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: mes})
 		require.NoError(t, err)
 		assert.EqualValues(t, 2_180_00, antes.ExpenseCents)
 		assert.EqualValues(t, 5_850_00, antes.IncomeCents)
@@ -109,6 +110,7 @@ func TestSummaryComOMesInteiroMarcadoZeraDespesaEmVezDeNegativar(t *testing.T) {
 		}
 
 		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: "2026-09", InvestmentCategoryIDs: []string{cdb.ID},
 		})
 		require.NoError(t, err)
@@ -119,8 +121,7 @@ func TestSummaryComOMesInteiroMarcadoZeraDespesaEmVezDeNegativar(t *testing.T) {
 }
 
 // Critério 6, primeira metade: casa SEM categoria de investimento emite
-// exatamente o SQL de antes do E7 — sem CASE, sem IN, com os mesmos dois
-// parâmetros. E as três formas de "vazio" (nil, slice vazio e slice só com
+// o resumo sem as colunas de marcados e sem `category_id IN`. E as três formas de "vazio" (nil, slice vazio e slice só com
 // string vazia) produzem a MESMA string, byte a byte.
 func TestSummarySemCategoriaDeInvestimentoEmiteOSQLDeSempre(t *testing.T) {
 	t.Parallel()
@@ -134,7 +135,7 @@ func TestSummarySemCategoriaDeInvestimentoEmiteOSQLDeSempre(t *testing.T) {
 		})
 
 		spy := s.espiarSQL(t)
-		janela := transaction.SummaryFilter{CompetenceMonth: "2026-09"}
+		janela := transaction.SummaryFilter{Scope: transaction.ScopeLedger, CompetenceMonth: "2026-09"}
 
 		emitido := func(t *testing.T, ids []string) comandoSQL {
 			t.Helper()
@@ -160,7 +161,7 @@ func TestSummarySemCategoriaDeInvestimentoEmiteOSQLDeSempre(t *testing.T) {
 		assert.NotContains(t, semNada.SQL, "marked_cnt")
 		assert.Contains(t, semNada.SQL, "SUM(CASE WHEN category_id IS NULL THEN 1 ELSE 0 END) AS uncategorized",
 			"a projeção de sempre continua inteira")
-		assert.Equal(t, 2, semNada.Parametros, "casa + mês, como antes do E7")
+		assert.Equal(t, 10, semNada.Parametros, "casa + mês + 8 do escopo e do pagamento de fatura (spec 0011)")
 
 		// Com o conjunto de verdade, a coluna condicional aparece — e é UMA
 		// consulta só, com um parâmetro a mais por categoria.
@@ -171,8 +172,8 @@ func TestSummarySemCategoriaDeInvestimentoEmiteOSQLDeSempre(t *testing.T) {
 		assert.Contains(t, comIDs.SQL, "marked_cnt",
 			"a contagem marcada entrou com o filtro de tipo (E2d): é dela que sai a "+
 				"contagem dos cinco recortes, por aritmética sobre a mesma linha")
-		assert.Equal(t, 6, comIDs.Parametros,
-			"2 categorias em marked_total + 2 em marked_cnt + casa + mês")
+		assert.Equal(t, 14, comIDs.Parametros,
+			"2 categorias em marked_total + 2 em marked_cnt + os 10 de sempre")
 	})
 }
 
@@ -192,6 +193,7 @@ func TestConsultasDeInvestimentoRecusamCategoriasDemais(t *testing.T) {
 		}
 
 		_, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: "2026-09", InvestmentCategoryIDs: demais,
 		})
 		require.ErrorIs(t, err, transaction.ErrTooManyCategories)

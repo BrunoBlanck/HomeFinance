@@ -72,12 +72,15 @@ export default defineConfig({
     // `--strictPort` para falhar alto em vez de subir numa porta que o teste
     // não conhece e depois errar com "página não carregou".
     //
+    // `--config` próprio: a suíte precisa subir com o Vite de desenvolvimento
+    // aberto na mesma pasta. O motivo está no arquivo.
+    //
     // `--host 127.0.0.1` não é decoração: o padrão do Vite é `localhost`, que
     // no Node 17+ resolve para `::1` primeiro, e aí o servidor escuta só em
     // IPv6 enquanto o Playwright bate em `127.0.0.1` e espera até estourar o
     // prazo. Fixar IPv4 nas duas pontas (aqui e no `HTTP_ADDR` da API) elimina
     // a ambiguidade em vez de contorná-la.
-    command: `npx vite --port ${PORTA_WEB} --strictPort --host 127.0.0.1`,
+    command: `npx vite --config e2e/support/vite.config.ts --port ${PORTA_WEB} --strictPort --host 127.0.0.1`,
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 120_000,

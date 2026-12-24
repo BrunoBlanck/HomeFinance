@@ -217,6 +217,12 @@ type Transaction struct {
 	// StatementID liga o lançamento à fatura de cartão que o contém.
 	StatementID *string
 
+	// CardPayment diz que a linha é um PAGAMENTO DE FATURA (spec 0011). É
+	// projeção de leitura, nunca coluna: só Repository.List e Repository.ByID a
+	// preenchem, e nenhuma escrita a lê. Nas demais leituras ela é false sem
+	// querer dizer nada.
+	CardPayment bool
+
 	Source        string
 	ImportBatchID *string
 
@@ -276,11 +282,12 @@ const (
 	KindGroupInvestment = "investment"
 )
 
-// ValidKindGroup é a allowlist do filtro. String vazia é "sem filtro" e passa;
-// qualquer outra coisa é recusada ANTES de chegar ao repositório.
+// ValidKindGroup é a allowlist do filtro de GET /transactions. String vazia é
+// "sem filtro" e passa; qualquer outra coisa é recusada ANTES de chegar ao
+// repositório. KindGroupCardPayment está em scope.go.
 func ValidKindGroup(g string) bool {
 	switch g {
-	case "", KindGroupIncome, KindGroupExpense, KindGroupTransfer, KindGroupInvestment:
+	case "", KindGroupIncome, KindGroupExpense, KindGroupCardPayment, KindGroupTransfer, KindGroupInvestment:
 		return true
 	default:
 		return false

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/httpserver"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/logging"
@@ -23,6 +22,11 @@ import (
 // Os testes de handler provam o CONTRATO de GET /reports/by-category: status,
 // código, campos em `fields`, forma exata do JSON (nulos e listas vazias) e —
 // o mais importante — nada sensível no log.
+
+const (
+	rotaMovimentacao = "/api/v1/reports/by-category"
+	rotaCartao       = "/api/v1/card/reports/by-category"
+)
 
 type httpAmbiente struct {
 	*ambiente
@@ -47,7 +51,11 @@ func (a *httpAmbiente) chamar(t *testing.T, casa, alvo string) *httptest.Respons
 		}))
 	}
 	rec := httptest.NewRecorder()
-	a.handler.ByCategory(rec, r)
+	if strings.HasPrefix(alvo, rotaCartao) {
+		a.handler.CardByCategory(rec, r)
+	} else {
+		a.handler.ByCategory(rec, r)
+	}
 	return rec
 }
 
@@ -179,23 +187,23 @@ func TestHandlerFormaDoJSON(t *testing.T) {
 		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09")
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "application/json; charset=utf-8", rec.Header().Get("Content-Type"))
-		assert.JSONEq(t, `{"month":"2026-09","kind":"expense","accountGroup":null,"totalCents":0,"count":0,"items":[]}`, rec.Body.String())
+		assert.JSONEq(t, `{"month":"2026-09","kind":"expense","totalCents":0,"count":0,"items":[]}`, rec.Body.String())
 	})
 
 	t.Run("com balde e grupo sem filha", func(t *testing.T) {
 		a := novoHTTPAmbiente(t)
 		g := a.categoria(minhaCasa, "11111111-1111-7111-8111-000000000001", "Casa", category.KindExpense, nil, false)
-		a.ledger.rows = []report.CategoryAccountTotal{linha(ptr(g.ID), 3_000, 1), linha(nil, 1_000, 2)}
+		a.ledger.rows = []report.CategoryTotal{linha(ptr(g.ID), 3_000, 1), linha(nil, 1_000, 2)}
 
 		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09")
 		require.Equal(t, http.StatusOK, rec.Code)
 		assert.JSONEq(t, `{
-			"month":"2026-09","kind":"expense","accountGroup":null,"totalCents":4000,"count":3,
+			"month":"2026-09","kind":"expense","totalCents":4000,"count":3,
 			"items":[
-				{"categoryId":"11111111-1111-7111-8111-000000000001","name":"Casa","archivedAt":null,
+				{"bucket":"category","categoryId":"11111111-1111-7111-8111-000000000001","name":"Casa","archivedAt":null,
 				 "totalCents":3000,"count":1,"shareBp":7500,
 				 "directCents":3000,"directCount":1,"directShareBp":7500,"children":[]},
-				{"categoryId":null,"name":null,"archivedAt":null,
+				{"bucket":"uncategorized","categoryId":null,"name":null,"archivedAt":null,
 				 "totalCents":1000,"count":2,"shareBp":2500,
 				 "directCents":1000,"directCount":2,"directShareBp":2500,"children":[]}
 			]}`, rec.Body.String())
@@ -204,9 +212,9 @@ func TestHandlerFormaDoJSON(t *testing.T) {
 		// DTO dedicado, nunca a entidade).
 		var bruto map[string]any
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bruto))
-		assert.ElementsMatch(t, []string{"month", "kind", "accountGroup", "totalCents", "count", "items"}, chaves(bruto))
+		assert.ElementsMatch(t, []string{"month", "kind", "totalCents", "count", "items"}, chaves(bruto))
 		item := bruto["items"].([]any)[0].(map[string]any)
-		assert.ElementsMatch(t, []string{"categoryId", "name", "archivedAt", "totalCents", "count", "shareBp",
+		assert.ElementsMatch(t, []string{"bucket", "categoryId", "name", "archivedAt", "totalCents", "count", "shareBp",
 			"directCents", "directCount", "directShareBp", "children"}, chaves(item))
 	})
 
@@ -214,7 +222,7 @@ func TestHandlerFormaDoJSON(t *testing.T) {
 		a := novoHTTPAmbiente(t)
 		g := a.categoria(minhaCasa, "g", "Casa", category.KindExpense, nil, false)
 		f := a.categoria(minhaCasa, "f", "Luz", category.KindExpense, ptr(g.ID), true)
-		a.ledger.rows = []report.CategoryAccountTotal{linha(ptr(f.ID), 3_000, 1)}
+		a.ledger.rows = []report.CategoryTotal{linha(ptr(f.ID), 3_000, 1)}
 
 		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09")
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -280,13 +288,12 @@ func TestHandlerErroInternoEhGenericoESemDadoNoLog(t *testing.T) {
 		assert.Contains(t, log, "somando lançamentos por categoria")
 	})
 
-	// O teto é ESTRUTURAL (ADR-032): (categorias + 1) × contas = 201 × 50 =
-	// 10 050 linhas. Uma a mais é 500 genérico, com a contagem no log.
+	// O teto é ESTRUTURAL. Uma linha a mais é 500 genérico, com a contagem no
+	// log.
 	t.Run("linhas demais", func(t *testing.T) {
 		a := novoHTTPAmbiente(t)
-		const teto = (category.MaxPerHousehold + 1) * account.MaxPerHousehold
-		rows := make([]report.CategoryAccountTotal, 0, teto+1)
-		for i := 0; i < teto+1; i++ {
+		rows := make([]report.CategoryTotal, 0, tetoDeLinhas+1)
+		for i := 0; i < tetoDeLinhas+1; i++ {
 			id := strings.Repeat("a", 30) + fmt.Sprintf("%05d", i)
 			rows = append(rows, linha(ptr(id), 987_654_321, 1))
 		}
@@ -298,7 +305,7 @@ func TestHandlerErroInternoEhGenericoESemDadoNoLog(t *testing.T) {
 
 		log := a.logs.String()
 		assert.Contains(t, log, `"level":"ERROR"`)
-		assert.Contains(t, log, "10051 linhas", "só a contagem")
+		assert.Contains(t, log, "203 linhas", "só a contagem")
 		assert.NotContains(t, log, "987654321", "nunca centavos")
 		assert.NotContains(t, log, strings.Repeat("a", 30), "nem os ids das linhas")
 	})
@@ -311,7 +318,7 @@ func TestHandlerLogSemCentavosNemNomes(t *testing.T) {
 	a := novoHTTPAmbiente(t)
 
 	g := a.categoria(minhaCasa, "g-1", "Supermercado Preferido", category.KindExpense, nil, false)
-	a.ledger.rows = []report.CategoryAccountTotal{
+	a.ledger.rows = []report.CategoryTotal{
 		linha(ptr(g.ID), 123_456, 7),
 		linha(ptr("id-que-nao-e-da-casa"), 654_321, 1),
 	}
@@ -333,7 +340,7 @@ func TestHandlerLogSemCentavosNemNomes(t *testing.T) {
 func TestHandlerNaoEntraEmPanico(t *testing.T) {
 	t.Parallel()
 	a := novoHTTPAmbiente(t)
-	a.ledger.rows = []report.CategoryAccountTotal{linha(ptr(""), 1, 1), linha(nil, 0, 0)}
+	a.ledger.rows = []report.CategoryTotal{linha(ptr(""), 1, 1), linha(nil, 0, 0)}
 
 	assert.NotPanics(t, func() {
 		rec := a.chamar(t, minhaCasa, "/api/v1/reports/by-category?month=2026-09")

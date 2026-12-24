@@ -103,19 +103,51 @@ func resultadoDaResposta(t *testing.T, rec *httptest.ResponseRecorder) importer.
 	return res
 }
 
-// listarPelaAPI roda GET /transactions?month=... e devolve a listagem.
-func listarPelaAPI(t *testing.T, a *ambiente, mes string) transaction.ListView {
+// listagemDaCasa é o mês inteiro da casa como a API o mostra: a movimentação e
+// os dois recortes do cartão, cada um com o SEU resumo (spec 0011).
+type listagemDaCasa struct {
+	// Items são as linhas dos dois lados. É nele que se conta duplicata e linha
+	// sumida: a importação grava nos dois.
+	Items []transaction.View
+
+	Movimentacao transaction.ListView
+	Compras      transaction.CardListView
+	Creditos     transaction.CardListView
+}
+
+// listarPelaAPI lê o mês por GET /transactions e GET /card/transactions
+// (compras e créditos). Exige que nada tenha ficado para outra página e que
+// nenhuma linha apareça em mais de uma listagem.
+func listarPelaAPI(t *testing.T, a *ambiente, mes string) listagemDaCasa {
 	t.Helper()
 
-	r := requisicao(t, http.MethodGet, "/api/v1/transactions?month="+mes+"&limit=100", nil,
-		identidade(a.casa.ID, a.usuario.ID))
-	rec := httptest.NewRecorder()
-	a.handlerLancamento().List(rec, r)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	h := a.handlerLancamento()
+	pedir := func(rota http.HandlerFunc, caminho string, destino any) {
+		t.Helper()
+		r := requisicao(t, http.MethodGet, caminho, nil, identidade(a.casa.ID, a.usuario.ID))
+		rec := httptest.NewRecorder()
+		rota(rec, r)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), destino))
+	}
 
-	var view transaction.ListView
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &view))
-	return view
+	var l listagemDaCasa
+	pedir(h.List, "/api/v1/transactions?month="+mes+"&limit=100", &l.Movimentacao)
+	pedir(h.ListCard, "/api/v1/card/transactions?month="+mes+"&kind=expense&limit=100", &l.Compras)
+	pedir(h.ListCard, "/api/v1/card/transactions?month="+mes+"&kind=income&limit=100", &l.Creditos)
+	require.Nil(t, l.Movimentacao.NextCursor, "a movimentação coube numa página")
+	require.Nil(t, l.Compras.NextCursor, "as compras couberam numa página")
+	require.Nil(t, l.Creditos.NextCursor, "os créditos couberam numa página")
+
+	vistos := map[string]bool{}
+	for _, lado := range [][]transaction.View{l.Movimentacao.Items, l.Compras.Items, l.Creditos.Items} {
+		for _, i := range lado {
+			require.False(t, vistos[i.ID], "%q apareceu em mais de uma listagem", i.Description)
+			vistos[i.ID] = true
+		}
+		l.Items = append(l.Items, lado...)
+	}
+	return l
 }
 
 // contarDescricao conta quantas linhas da listagem têm exatamente aquela
@@ -588,9 +620,10 @@ func TestPontaAPontaSinalDoExtrato(t *testing.T) {
 	}
 	assert.Equal(t, 4, receitas)
 	assert.Equal(t, 8, despesas)
-	assert.EqualValues(t, 1276657, lista.Summary.IncomeCents)
-	assert.EqualValues(t, 839799, lista.Summary.ExpenseCents)
-	assert.Equal(t, lista.Summary.IncomeCents-lista.Summary.ExpenseCents, lista.Summary.NetCents)
+	resumo := lista.Movimentacao.Summary
+	assert.EqualValues(t, 1276657, resumo.IncomeCents)
+	assert.EqualValues(t, 839799, resumo.ExpenseCents)
+	assert.Equal(t, resumo.IncomeCents-resumo.ExpenseCents, resumo.NetCents)
 }
 
 // TestPontaAPontaSinalDaFatura é o critério 4: 13 despesas, 1 crédito e 1
@@ -640,8 +673,14 @@ func TestPontaAPontaSinalDaFatura(t *testing.T) {
 
 	// Soma conferida contra o arquivo: 33,70 + 7,95 + 26,98 + 22,89 + 14,10 +
 	// 11,00 + 11,00 + 11,00 + 60,00 + 130,00 + 40,85 + 6,02 + 22,64.
-	assert.EqualValues(t, 39813, lista.Summary.ExpenseCents)
-	assert.EqualValues(t, 5381, lista.Summary.IncomeCents)
+	//
+	// Os totais são do lado do CARTÃO, cada um no seu recorte.
+	assert.Equal(t, transaction.CardTotalsView{TotalCents: 39813, Count: 13}, lista.Compras.Summary)
+	assert.Equal(t, transaction.CardTotalsView{TotalCents: 5381, Count: 1}, lista.Creditos.Summary)
+
+	// E a movimentação não os contém: nem linha, nem centavo, nem contagem.
+	assert.Empty(t, lista.Movimentacao.Items, "compra de cartão não é movimentação (spec 0011)")
+	assert.Equal(t, transaction.SummaryView{}, lista.Movimentacao.Summary)
 
 	// O "Pagamento recebido" NÃO entrou: ele é pagamento de fatura, e sem
 	// decisão explícita ele fica de fora.

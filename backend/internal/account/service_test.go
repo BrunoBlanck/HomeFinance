@@ -516,25 +516,25 @@ func TestListaSomaOTotalDoQueMostra(t *testing.T) {
 	svc := novoServico(t, repo)
 	ctx := t.Context()
 
-	criar := func(nome string, cents int64) account.View {
+	criar := func(nome, kind string, cents int64) account.View {
 		entrada := entradaValida()
-		entrada.Name, entrada.OpeningBalanceCents = nome, cents
+		entrada.Name, entrada.Kind, entrada.OpeningBalanceCents = nome, kind, cents
 		v, err := svc.Create(ctx, ator(minhaCasa), entrada)
 		require.NoError(t, err)
 		return v
 	}
-	criar("Carteira", 100_00)
-	criar("Conta", 250_00)
-	cartao := criar("Cartão", -80_00)
+	criar("Carteira", account.KindCash, 100_00)
+	criar("Conta", account.KindChecking, 250_00)
+	negativa := criar("Cheque especial", account.KindChecking, -80_00)
 
 	lista, err := svc.List(ctx, ator(minhaCasa), false)
 	require.NoError(t, err)
 	assert.Len(t, lista.Items, 3)
 	assert.EqualValues(t, 270_00, lista.TotalBalanceCents, "100 + 250 - 80")
 
-	// Arquivada sai da lista e SAI DO TOTAL — o total sempre soma as linhas
-	// exibidas, senão a tela mostra um número que não bate com o que se vê.
-	_, err = svc.Archive(ctx, ator(minhaCasa), cartao.ID)
+	// Arquivada sai da lista e SAI DO TOTAL — o total só soma linhas exibidas,
+	// senão a tela mostra um número que não bate com o que se vê.
+	_, err = svc.Archive(ctx, ator(minhaCasa), negativa.ID)
 	require.NoError(t, err)
 
 	semArquivadas, err := svc.List(ctx, ator(minhaCasa), false)
@@ -546,6 +546,65 @@ func TestListaSomaOTotalDoQueMostra(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, comArquivadas.Items, 3)
 	assert.EqualValues(t, 270_00, comArquivadas.TotalBalanceCents)
+}
+
+// saldosFake é a soma dos lançamentos por conta, separada por casa como a
+// consulta real.
+type saldosFake map[string]map[string]int64
+
+func (s saldosFake) SumByAccount(_ context.Context, householdID string) (map[string]int64, error) {
+	return s[householdID], nil
+}
+
+// Critério 16 da spec 0011: a dívida do cartão não abate o dinheiro em conta. O
+// cartão continua na lista, com o próprio saldo (abertura + lançamentos), ativo
+// ou arquivado.
+func TestTotalIgnoraCartoesMasALinhaContinua(t *testing.T) {
+	t.Parallel()
+
+	repo := novoRepo()
+	somas := saldosFake{minhaCasa: {}, outraCasa: {}}
+	svc := novoServico(t, repo, account.WithBalances(somas))
+	ctx := t.Context()
+
+	criar := func(casa, nome, kind string, cents int64) account.View {
+		entrada := entradaValida()
+		entrada.Name, entrada.Kind, entrada.OpeningBalanceCents = nome, kind, cents
+		v, err := svc.Create(ctx, ator(casa), entrada)
+		require.NoError(t, err)
+		return v
+	}
+
+	// Só cartão: total zero, e não a dívida.
+	cartao := criar(minhaCasa, "Cartão", account.KindCreditCard, -80_00)
+	somas[minhaCasa][cartao.ID] = -20_00
+	lista, err := svc.List(ctx, ator(minhaCasa), false)
+	require.NoError(t, err)
+	require.Len(t, lista.Items, 1)
+	assert.Zero(t, lista.TotalBalanceCents)
+
+	conta := criar(minhaCasa, "Conta", account.KindChecking, 250_00)
+	somas[minhaCasa][conta.ID] = 5_00
+	antigo := criar(minhaCasa, "Cartão antigo", account.KindCreditCard, -40_00)
+	_, err = svc.Archive(ctx, ator(minhaCasa), antigo.ID)
+	require.NoError(t, err)
+	criar(outraCasa, "Conta alheia", account.KindChecking, 999_00)
+	criar(outraCasa, "Cartão alheio", account.KindCreditCard, -777_00)
+
+	for _, arquivadas := range []bool{false, true} {
+		lista, err := svc.List(ctx, ator(minhaCasa), arquivadas)
+		require.NoError(t, err)
+		saldos := map[string]int64{}
+		for _, v := range lista.Items {
+			saldos[v.ID] = v.BalanceCents
+		}
+		esperado := map[string]int64{cartao.ID: -100_00, conta.ID: 255_00}
+		if arquivadas {
+			esperado[antigo.ID] = -40_00
+		}
+		assert.Equal(t, esperado, saldos, "todas as contas da casa, cada uma com o seu saldo")
+		assert.EqualValues(t, 255_00, lista.TotalBalanceCents, "arquivadas=%t", arquivadas)
+	}
 }
 
 func TestContaDeOutraCasaNaoEhLegivel(t *testing.T) {

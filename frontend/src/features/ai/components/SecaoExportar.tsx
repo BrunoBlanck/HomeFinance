@@ -136,9 +136,11 @@ export function SecaoExportar({ janela }: { janela: JanelaDeTrabalho }) {
             As descrições vão como você as vê no app — e costumam trazer o nome de quem pagou ou
             recebeu, e o que a pessoa escreveu na mensagem do Pix.
           </p>
+          {/* "Compras no cartão", e não "nada de cartão": o pagamento da fatura
+              VAI, como saída da conta (spec 0011 §12, item 7). */}
           <p className={styles.avisoSecundario}>
-            Não vão: saldos, instituição, agência e número de conta, dias de fatura, seu nome e
-            e-mail de cadastro, nem identificador de lançamento.
+            Não vão: compras no cartão de crédito, saldos, instituição, agência e número de conta,
+            seu nome e e-mail de cadastro, nem identificador de lançamento.
           </p>
         </div>
 

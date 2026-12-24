@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"github.com/brunorblanck/homefinance/backend/internal/platform/httpserver"
 	"github.com/brunorblanck/homefinance/backend/internal/session"
@@ -18,13 +19,12 @@ import (
 // entrada dele pela porta do erro.
 //
 // Não são as redações do valor MALFORMADO ("Informe o mês no formato
-// AAAA-MM.", "Informe expense ou income.", "Informe credit ou debit."): quem
+// AAAA-MM.", "Informe expense ou income."): quem
 // mandou dois valores VÁLIDOS precisa da ação certa, e não de uma instrução
 // sobre um formato que já estava certo.
 const (
-	msgMonthRepetido        = "Informe o mês uma única vez."
-	msgKindRepetido         = "Informe a natureza uma única vez."
-	msgAccountGroupRepetido = "Informe o grupo de contas uma única vez."
+	msgMonthRepetido = "Informe o mês uma única vez."
+	msgKindRepetido  = "Informe a natureza uma única vez."
 )
 
 // Handler expõe os relatórios.
@@ -42,39 +42,34 @@ func NewHandler(svc *Service, lg *slog.Logger) *Handler {
 	return &Handler{svc: svc, lg: lg}
 }
 
-// ByCategory responde GET /api/v1/reports/by-category (ADR-027, ADR-032).
+// ByCategory responde GET /api/v1/reports/by-category (ADR-027, spec 0011): só
+// movimentação.
 //
-// Só três parâmetros são lidos: `month`, `kind` e `accountGroup`. Qualquer
-// outro (`householdId=`, `accountId=`, `categoryId=`, …) é ignorado sem
-// efeito — a casa vem do token, o relatório não filtra por categoria e o
-// recorte de contas nunca aceita id de conta: `credit`/`debit` são resolvidos
-// no servidor sobre as contas da casa do token. Nada é normalizado:
-// " 2026-09", "EXPENSE" e "CREDIT" são recusados como vieram, para o cliente
-// não aprender nada sobre o servidor pela recusa. `Cache-Control: no-store` é
-// global (httpserver.SecurityHeaders).
+// Dois parâmetros são lidos: `month` e `kind`. Qualquer outro (`householdId=`,
+// `accountId=`, `categoryId=`, e o antigo `accountGroup=`) é ignorado sem
+// efeito — a casa vem do token, e nenhum parâmetro traz linha de cartão para
+// esta rota. Nada é normalizado: " 2026-09" e "EXPENSE" são recusados como
+// vieram, para o cliente não aprender nada sobre o servidor pela recusa.
+// `Cache-Control: no-store` é global (httpserver.SecurityHeaders).
 func (h *Handler) ByCategory(w http.ResponseWriter, r *http.Request) {
 	ator, ok := h.ator(w, r)
 	if !ok {
 		return
 	}
 
-	// Os três são lidos por httpserver.SoleQueryValue, e não por
+	// Os dois são lidos por httpserver.SoleQueryValue, e não por
 	// `Query().Get`. `Get` devolve o PRIMEIRO valor e descarta o resto em
 	// silêncio, então `?kind=expense&kind=income` respondia 200 com uma
 	// natureza que proxy, WAF e log podiam ler como outra (HTTP Parameter
 	// Pollution). Chave repetida é URL ambígua: 400 no campo repetido, sem
-	// olhar se os valores concordam e sem consultar nada — inclusive quando
-	// a segunda ocorrência é vazia, que é a pior das três (quem lê a última
-	// recebe "sem recorte" e a tela mostra tudo sob o rótulo do recorte).
+	// olhar se os valores concordam e sem consultar nada.
 	//
-	// Uma falha por resposta, na ordem month → kind → accountGroup. A recusa
-	// NÃO é do valor malformado — essa continua no serviço, e ausente
-	// continua chegando lá como "" (mês obrigatório; natureza `expense`;
-	// recorte "todas as contas").
+	// Uma falha por resposta, na ordem month → kind. A recusa NÃO é do valor
+	// malformado — essa continua no serviço, e ausente continua chegando lá
+	// como "" (mês obrigatório; natureza `expense`).
 	q := r.URL.Query()
-	month, err := httpserver.SoleQueryValue(q, "month")
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{"month": msgMonthRepetido})
+	month, ok := h.mes(w, q)
+	if !ok {
 		return
 	}
 	kind, err := httpserver.SoleQueryValue(q, "kind")
@@ -82,22 +77,48 @@ func (h *Handler) ByCategory(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteValidationError(w, map[string]string{"kind": msgKindRepetido})
 		return
 	}
-	accountGroup, err := httpserver.SoleQueryValue(q, "accountGroup")
-	if err != nil {
-		httpserver.WriteValidationError(w, map[string]string{"accountGroup": msgAccountGroupRepetido})
-		return
-	}
 
-	view, err := h.svc.ByCategory(r.Context(), ator, ByCategoryInput{
-		Month:        month,
-		Kind:         kind,
-		AccountGroup: accountGroup,
-	})
+	view, err := h.svc.ByCategory(r.Context(), ator, ByCategoryInput{Month: month, Kind: kind})
 	if err != nil {
 		h.fail(w, r, err, "relatório por categoria")
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, view)
+}
+
+// CardByCategory responde GET /api/v1/card/reports/by-category (spec 0011): só
+// compras do cartão, com os créditos à parte.
+//
+// UM parâmetro é lido: `month`, sob as mesmas regras de ByCategory. Não há
+// filtro por cartão, e `accountId=` é ignorado como qualquer chave
+// desconhecida.
+func (h *Handler) CardByCategory(w http.ResponseWriter, r *http.Request) {
+	ator, ok := h.ator(w, r)
+	if !ok {
+		return
+	}
+	month, ok := h.mes(w, r.URL.Query())
+	if !ok {
+		return
+	}
+
+	view, err := h.svc.CardByCategory(r.Context(), ator, CardByCategoryInput{Month: month})
+	if err != nil {
+		h.fail(w, r, err, "relatório do cartão por categoria")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, view)
+}
+
+// mes lê `month` e responde 400 quando a chave veio repetida. A forma do valor
+// é conferida no serviço.
+func (h *Handler) mes(w http.ResponseWriter, q url.Values) (string, bool) {
+	month, err := httpserver.SoleQueryValue(q, "month")
+	if err != nil {
+		httpserver.WriteValidationError(w, map[string]string{"month": msgMonthRepetido})
+		return "", false
+	}
+	return month, true
 }
 
 // ator monta quem está pedindo: casa e usuário saem do contexto publicado
@@ -131,14 +152,6 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error, contex
 	case errors.Is(err, ErrInvalidKind):
 		httpserver.WriteValidationError(w, map[string]string{
 			"kind": "Informe expense ou income.",
-		})
-
-	// A MESMA mensagem para todo valor recusado ("CREDIT", "credit_card",
-	// "'; DROP TABLE…"): a recusa é a lista dos dois valores aceitos, nunca o
-	// que veio.
-	case errors.Is(err, ErrInvalidAccountGroup):
-		httpserver.WriteValidationError(w, map[string]string{
-			"accountGroup": "Informe credit ou debit.",
 		})
 
 	default:

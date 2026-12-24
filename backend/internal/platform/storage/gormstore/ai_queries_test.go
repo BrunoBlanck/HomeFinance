@@ -443,13 +443,13 @@ func TestGroupByDescriptionEmVolumeEhUmaConsultaSo(t *testing.T) {
 		assert.Greater(t, len(rows), nDescricoes,
 			"a chave tem 4 colunas: a expansão sobre as descrições distintas é real, e é ela que o rail precisa aguentar")
 
-		// O orçamento de parâmetros é CONSTANTE e minúsculo: casa + 3 meses +
-		// limite = 5 no pior caso, contra o piso de 999 do SQLite e os 2100 do
+		// O orçamento de parâmetros é CONSTANTE e minúsculo: casa + 2 do escopo
+		// da movimentação + 3 meses = 6 no pior caso, contra o piso de 999 do SQLite e os 2100 do
 		// SQL Server. Nem o número de lançamentos nem o de categorias nem o de
 		// contas entram no SQL — nenhum id de conta ou de categoria viaja
 		// ligado a esta consulta.
 		for _, c := range spy.comandosEmitidos() {
-			assert.LessOrEqual(t, c.Parametros, 5,
+			assert.LessOrEqual(t, c.Parametros, 6,
 				"orçamento de parâmetros tem de ser constante: %s", c.SQL)
 		}
 

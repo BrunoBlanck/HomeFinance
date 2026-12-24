@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ImportRow, ImportRowStatus } from '@/api/types'
 import {
   BLOCO_DO_STATUS,
-  DESCRICAO_DO_GRUPO,
+  descricaoDoGrupo,
   evidenciaDaLinha,
   ORDEM_DOS_STATUS,
   opcoesDeDecisao,
@@ -78,10 +78,10 @@ describe('léxico exaustivo', () => {
   })
 
   it('os dois grupos de transferência explicam a consequência', () => {
-    expect(DESCRICAO_DO_GRUPO.transferencia_interna).toBe(
+    expect(descricaoDoGrupo('transferencia_interna', 'extrato')).toBe(
       'Não entra sem você confirmar. Se não for transferência, importe como despesa ou receita comum.',
     )
-    expect(DESCRICAO_DO_GRUPO.transferencia_ja_registrada).toBe(
+    expect(descricaoDoGrupo('transferencia_ja_registrada', 'extrato')).toBe(
       'A outra conta já registrou este par. Vincular não cria lançamento: só marca esta linha como importada, para ela não voltar como nova.',
     )
   })
@@ -224,32 +224,58 @@ describe('rotuloDaAcao e opcoesDeDecisao', () => {
     ])
   })
 
-  it('fatura com cartão sugerido: "para Cartão Nubank" e "para outro cartão…"', () => {
-    const fatura = linha({
+  describe('pagamento de fatura: as palavras dependem do lado do arquivo (spec 0011)', () => {
+    const pagamento = linha({
       status: 'pagamento_de_fatura',
       defaultAction: 'skip',
       allowedActions: ['skip', 'transfer', 'import'],
-      suggestedCounterpartAccountId: 'cartao-nubank',
     })
-    expect(opcoesDeDecisao(fatura, 'Cartão Nubank').map((o) => o.label)).toEqual([
-      'Não importar',
-      'Registrar como transferência para Cartão Nubank',
-      'Registrar como transferência para outro cartão…',
-      'Importar como despesa mesmo assim',
-    ])
-  })
+    const sugerido = { ...pagamento, suggestedCounterpartAccountId: 'outra-ponta' }
+    const rotulos = (...args: Parameters<typeof opcoesDeDecisao>) =>
+      opcoesDeDecisao(...args).map((o) => o.label)
 
-  it('fatura SEM sugestão continua como antes: uma opção com reticências', () => {
-    const fatura = linha({
-      status: 'pagamento_de_fatura',
-      defaultAction: 'skip',
-      allowedActions: ['skip', 'transfer', 'import'],
+    it('no extrato é a saída: registra o pagamento DO cartão', () => {
+      expect(rotulos(sugerido, 'Cartão Nubank', 'extrato')).toEqual([
+        'Não importar',
+        'Registrar o pagamento do Cartão Nubank',
+        'Registrar o pagamento de outro cartão…',
+        'Importar como despesa comum (a dívida do cartão não diminui)',
+      ])
+      expect(rotulos(pagamento, undefined, 'extrato')[1]).toBe(
+        'Registrar o pagamento de um cartão…',
+      )
+      expect(rotulos(sugerido, undefined, 'extrato')[1]).toBe(
+        'Registrar o pagamento do cartão sugerido',
+      )
     })
-    expect(opcoesDeDecisao(fatura, undefined).map((o) => o.label)).toEqual([
-      'Não importar',
-      'Registrar como transferência para…',
-      'Importar como despesa mesmo assim',
-    ])
+
+    it('na fatura é a entrada: registra COM a conta que pagou', () => {
+      expect(rotulos(sugerido, 'Nubank', 'fatura')).toEqual([
+        'Não importar',
+        'Registrar como pago com Nubank',
+        'Registrar como pago com outra conta…',
+        'Importar como crédito do cartão (nada é registrado na conta)',
+      ])
+      expect(rotulos(pagamento, undefined, 'fatura')[1]).toBe('Registrar como pago com uma conta…')
+      expect(evidenciaDaLinha(sugerido, 'Nubank', 'fatura')).toBe(
+        'Pagamento recebido pelo cartão · parece ter saído de Nubank',
+      )
+    })
+
+    it('sugestão do lado errado diz o que faria: uma transferência', () => {
+      expect(rotulos(sugerido, 'Nubank', 'extrato', true)[1]).toBe(
+        'Registrar como transferência para Nubank',
+      )
+    })
+
+    it('nenhum texto diz que o gasto conta duas vezes', () => {
+      for (const origem of ['extrato', 'fatura'] as const) {
+        expect(descricaoDoGrupo('pagamento_de_fatura', origem)).not.toMatch(/duas vezes/)
+      }
+      expect(descricaoDoGrupo('pagamento_de_fatura', 'extrato')).toContain(
+        'Se ficar de fora, Despesas fica menor que o real.',
+      )
+    })
   })
 
   it('com sugestão mas sem o nome no cache, a opção não vira "para…"', () => {

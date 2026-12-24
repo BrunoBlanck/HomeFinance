@@ -140,7 +140,7 @@ func TestVazioAindaEscreveAsTresCercas(t *testing.T) {
 	nonce := nonceDoPrompt(t, view.Prompt) // exige as três cercas bem formadas
 
 	esperado := map[int]string{
-		6: "Nenhuma conta ativa cadastrada.",
+		6: "Nenhuma conta ativa para listar.",
 		7: "Nenhuma categoria ativa cadastrada.",
 		8: "Nenhuma movimentação nesta janela de competência.",
 	}

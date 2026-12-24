@@ -291,8 +291,8 @@ test.describe('o primeiro extrato já vem sugerido', () => {
 
   test('sem ninguém cadastrar nada, três linhas chegam com a folha certa — e o Pix com nenhuma', async () => {
     await page.goto('/importar')
-    await page.getByLabel('Conta de destino').selectOption({ label: CONTA })
-    await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+    await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: CONTA })
+    await page.getByLabel('Arquivo do extrato').setInputFiles({
       name: 'NU_2026-04.csv',
       mimeType: 'text/csv',
       buffer: extratoCSV(EXTRATO),

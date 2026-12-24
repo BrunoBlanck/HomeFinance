@@ -138,6 +138,10 @@ func TestVarreduraNegativaDaMinimizacao(t *testing.T) {
 		"categoria arquivada":     "Restaurante Antigo",
 		"palavra da arquivada":    "palavra da arquivada",
 		"id de outra casa":        outraCasa,
+		"nome do cartão":          "Roxinho",
+		"id do cartão":            contaCartao,
+		"tipo do cartão":          "credit_card",
+		"palavra do cartão":       "palavra do cartao",
 	}
 	for o_que, agulha := range proibidos {
 		assert.NotContainsf(t, prompt, agulha, "minimização: %s não pode aparecer no prompt", o_que)
@@ -182,7 +186,7 @@ func TestOQueEstaAtivoAparece(t *testing.T) {
 	prompt := promptDeExemplo(t)
 
 	assert.Contains(t, prompt, "| conta-corrente | Conta Corrente | checking |")
-	assert.Contains(t, prompt, "| conta-cartao | Nubank | credit_card | nubank, nu pagamentos |")
+	assert.Contains(t, prompt, "| conta-digital | Nubank | checking | nubank, nu pagamentos |")
 	assert.Contains(t, prompt, "| cat-mercado | Alimentação > Mercado | expense | zaffari |")
 	assert.Contains(t, prompt, "**Alimentação**")
 }

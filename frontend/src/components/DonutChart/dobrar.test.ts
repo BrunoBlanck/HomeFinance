@@ -149,4 +149,25 @@ describe('rotuloDeOutras', () => {
     expect(rotuloDeOutras(2)).toBe('Outras (2 categorias)')
     expect(rotuloDeOutras(6)).toBe('Outras (6 categorias)')
   })
+
+  it('com pagamento de fatura na dobra, "Outras" conta linhas, e não categorias', () => {
+    const cinco = ['a', 'b', 'c', 'd', 'e'].map((key) => ({
+      key,
+      label: key,
+      cents: 100,
+      shareBp: 1000,
+    }))
+    const pagamento = {
+      key: 'p',
+      label: 'Pagamento de fatura',
+      cents: 100,
+      shareBp: 1000,
+      foraDasCategorias: true,
+    }
+    expect(dobrarParaRosca([...cinco, pagamento]).fatias.at(-1)?.label).toBe('Outras (2 linhas)')
+    // Fora da dobra ele não muda a contagem das que dobraram.
+    const naFrente = dobrarParaRosca([pagamento, ...cinco])
+    expect(naFrente.fatias[0]?.papel).toBe('1')
+    expect(naFrente.fatias.at(-1)?.label).toBe('Outras (2 categorias)')
+  })
 })

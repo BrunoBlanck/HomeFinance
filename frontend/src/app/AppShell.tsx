@@ -3,6 +3,7 @@ import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-route
 import { useEffect } from 'react'
 import { Alert } from '@/components/Alert/Alert'
 import { Button } from '@/components/Button/Button'
+import { CardIcon } from '@/components/icons/CardIcon'
 import { ChartIcon } from '@/components/icons/ChartIcon'
 import { CoinsIcon } from '@/components/icons/CoinsIcon'
 import { HouseIcon } from '@/components/icons/HouseIcon'
@@ -27,8 +28,8 @@ import styles from './AppShell.module.css'
  *  um menu com itens desabilitados prometendo o futuro é desonesto e vira
  *  cliques frustrados.
  *
- *  Ordem: movimento (Lançamentos, Transferências, Investimentos, Relatórios)
- *  antes de cadastro (Contas, Categorias). `Relatórios` aponta para o único relatório
+ *  Ordem: movimento (Lançamentos, Transferências, Investimentos, Relatórios),
+ *  depois o Cartão e, por fim, o cadastro (Contas, Categorias). `Relatórios` aponta para o único relatório
  *  que existe; quando a E6 trouxer os outros, o item passa a `/relatorios`
  *  com sub-navegação, sem mover esta rota (ADR-027e).
  *
@@ -72,6 +73,7 @@ const NAVEGACAO = [
     rotulo: 'Re\u00ADla\u00ADtó\u00ADrios',
     Icone: ChartIcon,
   },
+  { to: '/cartao', label: 'Cartão', rotulo: 'Cartão', Icone: CardIcon },
   { to: '/contas', label: 'Contas', rotulo: 'Contas', Icone: WalletIcon },
   {
     to: '/categorias',
@@ -80,6 +82,11 @@ const NAVEGACAO = [
     Icone: TagsIcon,
   },
 ] as const
+
+/** O destino que cede a célula da barra inferior ao `Cartão` (docs/DESIGN.md,
+ *  spec 0011 (a)): a barra continua com SETE. `Cartão` é consulta frequente;
+ *  `Categorias` é cadastro, e abaixo de 52rem mora no `UserMenu`. */
+const FORA_DA_BARRA = '/categorias'
 
 /** O grupo **ferramentas** da lateral — o que a pessoa usa de vez em quando,
  *  depois das seções de movimento e de cadastro, separado por um filete.
@@ -157,7 +164,7 @@ export function AppShell() {
             <div className={styles.conta}>
               <span className={styles.casa}>{session.data.household.name}</span>
               {/* O mês viaja para o menu porque abaixo de 52rem é ELE que
-                  hospeda o destino `/ia` — e um link do app que não leva o mês
+                  hospeda `/categorias` e `/ia` — e um link do app que não leva o mês
                   junto quebra o eixo do produto. */}
               <UserMenu name={session.data.user.name} email={session.data.user.email} mes={mes} />
             </div>
@@ -179,7 +186,7 @@ export function AppShell() {
             {/* biome-ignore lint/a11y/noRedundantRoles: o papel e reposto de proposito, ver reset.css */}
             <ul className={styles.navLista} role="list">
               {NAVEGACAO.map(({ to, label, rotulo, Icone }) => (
-                <li key={to}>
+                <li key={to} className={to === FORA_DA_BARRA ? styles.navForaDaBarra : undefined}>
                   <Link
                     to={to}
                     search={{ mes }}
