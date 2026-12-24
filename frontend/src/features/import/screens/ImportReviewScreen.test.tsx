@@ -401,7 +401,7 @@ describe('ImportReviewScreen', () => {
     })
   })
 
-  it('a transferência exige a conta de destino antes de enviar', async () => {
+  it('o pagamento de fatura exige o cartão antes de enviar, e só oferece cartões', async () => {
     rotearApi()
     renderRevisao()
 
@@ -413,16 +413,22 @@ describe('ImportReviewScreen', () => {
     // Escolher a transferência revela o segundo seletor na MESMA célula.
     expect(
       await screen.findByRole('combobox', {
-        name: /Conta de destino da transferência de Pagamento de fatura/,
+        name: /Cartão que recebeu o pagamento de Pagamento de fatura/,
       }),
     ).toBeInTheDocument()
+    // Conta e cartão nunca dividem a mesma lista (spec 0011).
+    expect(
+      within(screen.getByRole('combobox', { name: /Cartão que recebeu o pagamento/ }))
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Escolha o cartão', 'Cartão C6'])
 
     await userEvent.click(screen.getByRole('button', { name: /^Importar 2 lançamentos/ }))
 
     // Sem destino o confirm nem sai: 400 aqui derrubaria o lote inteiro.
     expect(
       await screen.findByText(
-        'Escolha a conta de destino de cada linha marcada como transferência.',
+        'Escolha a conta ou o cartão de cada linha que você mandou registrar.',
       ),
     ).toBeInTheDocument()
     expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/confirm'))).toBe(false)
@@ -594,6 +600,297 @@ describe('ImportReviewScreen', () => {
       await screen.findByText('Esta análise não existe mais. Envie o arquivo de novo.'),
     ).toBeInTheDocument()
   })
+  describe('lote de FATURA (spec 0011)', () => {
+    const LOTE_DE_FATURA = {
+      ...LOTE_BASE,
+      accountId: CARTAO,
+      docKind: 'card_statement',
+      statementSuggestion: {
+        competenceMonth: '2026-09',
+        closingDate: '2026-09-03',
+        dueDate: '2026-09-10',
+        reason: 'statement_days',
+      },
+    }
+    const RECEBIDO = linha({
+      id: 'row-recebido',
+      status: 'pagamento_de_fatura',
+      defaultAction: 'skip',
+      allowedActions: ['skip', 'transfer', 'import'],
+      kind: 'income',
+      amountCents: 285_982,
+      description: 'Pagamento recebido',
+    })
+
+    it('a linha é a ENTRADA no cartão: as palavras mudam e a outra ponta é uma conta', async () => {
+      rotearApi({ lote: LOTE_DE_FATURA, linhas: [RECEBIDO, linha({ seq: 2 })] })
+      renderRevisao()
+
+      expect(await screen.findByText(/O pagamento que o cartão recebeu\./)).toBeInTheDocument()
+      const decisao = screen.getByRole('combobox', { name: /Decisão para Pagamento recebido/ })
+      await userEvent.selectOptions(decisao, 'Registrar como pago com uma conta…')
+
+      const destino = await screen.findByRole('combobox', {
+        name: /Conta de onde saiu o pagamento de Pagamento recebido/,
+      })
+      expect(
+        within(destino)
+          .getAllByRole('option')
+          .map((o) => o.textContent),
+      ).toEqual(['Escolha a conta', 'Conta corrente', 'Nubank'])
+      await userEvent.selectOptions(destino, NUBANK)
+      expect(screen.getByText('Inclui 1 pagamento de fatura.')).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: /^Importar 2 lançamentos/ }))
+      await waitFor(() => {
+        expect(corpoDoConfirm().decisions).toEqual([
+          { rowId: 'row-recebido', action: 'transfer', counterpartAccountId: NUBANK },
+        ])
+      })
+    })
+
+    it('deixar o pagamento de fora NÃO gera aviso: o extrato é que o registra', async () => {
+      rotearApi({ lote: LOTE_DE_FATURA, linhas: [RECEBIDO, linha({ seq: 2 })] })
+      const router = renderRevisao()
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Importar 1 lançamento · 1 ignorado' }),
+      )
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/importar/${LOTE}/resultado`)
+      })
+      const resumo = router.state.location.state.resumoDaImportacao
+      // O mês é a competência confirmada, não o das compras.
+      expect(resumo?.mes).toBe('2026-09')
+      expect(resumo?.faturaIgnorada).toBeUndefined()
+    })
+  })
+
+  /** Spec 0011 §15: o servidor recusa o lote inteiro quando um `transfer`
+   *  repetiria um lançamento que a outra conta já tem. */
+  describe('registro repetido na outra conta', () => {
+    const LOTE_DE_FATURA = {
+      ...LOTE_BASE,
+      accountId: CARTAO,
+      docKind: 'card_statement',
+      statementSuggestion: {
+        competenceMonth: '2026-09',
+        closingDate: '2026-09-03',
+        dueDate: '2026-09-10',
+        reason: 'statement_days',
+      },
+    }
+    const pagamento = (id: string, over: Record<string, unknown> = {}) =>
+      linha({
+        id,
+        status: 'pagamento_de_fatura',
+        defaultAction: 'skip',
+        allowedActions: ['skip', 'transfer', 'import'],
+        kind: 'income',
+        amountCents: 45_000,
+        description: `Recebido ${id}`,
+        suggestedCounterpartAccountId: NUBANK,
+        ...over,
+      })
+    const recusa = (...ids: [string, string][]) =>
+      jsonResponse(422, {
+        error: {
+          code: 'IMPORT_TRANSFER_ALREADY_RECORDED',
+          message: 'x',
+          fields: Object.fromEntries(
+            ids.flatMap(([id, motivo]) => [
+              [`${id}.reason`, motivo],
+              [`${id}.occurredOn`, '2026-09-10'],
+              [`${id}.amountCents`, '45000'],
+            ]),
+          ),
+        },
+      })
+    const corpos = () =>
+      fetchMock.mock.calls
+        .filter((c) => String(c[0]).includes('/confirm'))
+        .map((c) => JSON.parse(String((c[1] as RequestInit).body)).decisions)
+    const decisaoDe = (id: string) =>
+      screen.getByRole('combobox', { name: new RegExp(`Decisão para Recebido ${id},`) })
+    const importar = () =>
+      userEvent.click(screen.getByRole('button', { name: /^Importar \d+ lançamento/ }))
+    const sucesso = () =>
+      jsonResponse(200, {
+        id: LOTE,
+        status: 'committed',
+        imported: 2,
+        restored: 0,
+        skipped: 0,
+        blocked: 0,
+        rejected: 0,
+        linked: 0,
+        statementId: null,
+        transfersCreated: 1,
+        blockedRows: [],
+      })
+
+    it('avisa no topo com foco, mostra o que já existe e não escolhe nada sozinho', async () => {
+      rotearApi({
+        lote: LOTE_DE_FATURA,
+        linhas: [pagamento('a'), pagamento('b'), linha({ seq: 3 })],
+        confirm: () => recusa(['a', 'existing_transfer'], ['b', 'existing_transaction']),
+      })
+      const router = renderRevisao()
+      await screen.findByRole('combobox', { name: /Decisão para Recebido a,/ })
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer')
+      await userEvent.selectOptions(decisaoDe('b'), 'transfer')
+      await importar()
+
+      const aviso = await screen.findByRole('alert')
+      expect(aviso).toHaveFocus()
+      expect(aviso).toHaveTextContent('Nada foi importado')
+      expect(aviso).toHaveTextContent('2 linhas precisam da sua decisão')
+      expect(router.state.location.pathname).toBe(`/importar/${LOTE}/revisar`)
+
+      expect(
+        screen.getByText(
+          /^Em Nubank já existe um pagamento ou transferência de R\$\s450,00 em 10\/09\. Se é o mesmo, não importe esta linha\.$/,
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/já existe um lançamento sem par de .* use Reprocessar transferências/),
+      ).toBeInTheDocument()
+
+      expect(decisaoDe('a')).toHaveValue('transfer')
+      expect(decisaoDe('a')).toBeInvalid()
+      expect(decisaoDe('a')).toHaveAccessibleDescription(/Já registrado.*Em Nubank já existe/)
+      const rotulos = (id: string) =>
+        within(decisaoDe(id))
+          .getAllByRole('option')
+          .map((o) => o.textContent)
+      expect(rotulos('a')).toContain('Não importar (já está registrado)')
+      expect(rotulos('a')).toContain('Registrar mesmo assim (são dois pagamentos)')
+      expect(rotulos('b')).toContain('Importar como crédito do cartão, para juntar depois')
+
+      // O aviso leva ao controle da linha. O jsdom não tem rolagem.
+      Element.prototype.scrollIntoView = vi.fn()
+      await userEvent.click(within(aviso).getByRole('button', { name: /^Ir para Recebido b,/ }))
+      expect(decisaoDe('b')).toHaveFocus()
+    })
+
+    it('segunda recusa com OUTRA linha não perde a liberação da primeira', async () => {
+      const respostas = [
+        () => recusa(['a', 'existing_transfer']),
+        () => recusa(['b', 'existing_transfer']),
+        sucesso,
+      ]
+      rotearApi({
+        lote: LOTE_DE_FATURA,
+        linhas: [pagamento('a'), pagamento('b')],
+        confirm: () => (respostas.shift() ?? sucesso)(),
+      })
+      const router = renderRevisao()
+      await screen.findByRole('combobox', { name: /Decisão para Recebido a,/ })
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer')
+      // A outra com a conta escolhida à mão: a liberação tem de mantê-la.
+      await userEvent.selectOptions(decisaoDe('b'), 'transfer:outra')
+      await userEvent.selectOptions(
+        screen.getByRole('combobox', { name: /Conta de onde saiu o pagamento de Recebido b/ }),
+        CONTA_CORRENTE,
+      )
+      await importar()
+      await screen.findByText('Nada foi importado')
+
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer:mesmo')
+      expect(decisaoDe('a')).toBeValid()
+      expect(screen.getByText(/Esta linha será registrada mesmo assim\./)).toBeInTheDocument()
+      await importar()
+
+      await screen.findByText(/^Em Conta corrente já existe/)
+      expect(screen.getByRole('alert')).toHaveTextContent('1 linha precisa da sua decisão')
+      expect(screen.getByRole('alert')).toHaveFocus()
+      expect(decisaoDe('a')).toHaveValue('transfer:mesmo')
+      await userEvent.selectOptions(decisaoDe('b'), 'transfer:mesmo')
+      await importar()
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/importar/${LOTE}/resultado`)
+      })
+      const a = { rowId: 'a', action: 'transfer' }
+      const b = { rowId: 'b', action: 'transfer', counterpartAccountId: CONTA_CORRENTE }
+      expect(corpos()).toEqual([
+        [a, b],
+        [{ ...a, allowDuplicate: true }, b],
+        [
+          { ...a, allowDuplicate: true },
+          { ...b, allowDuplicate: true },
+        ],
+      ])
+    })
+
+    it.each([
+      ['a ação', 'import'],
+      ['a conta', 'transfer:outra'],
+    ])('trocar %s limpa a liberação e o aviso da linha', async (_nome, opcao) => {
+      let recusar = true
+      rotearApi({
+        lote: LOTE_DE_FATURA,
+        linhas: [pagamento('a')],
+        confirm: () => (recusar ? recusa(['a', 'existing_transfer']) : sucesso()),
+      })
+      renderRevisao()
+      await screen.findByRole('combobox', { name: /Decisão para Recebido a,/ })
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer')
+      await importar()
+      await screen.findByText('Nada foi importado')
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer:mesmo')
+      await userEvent.selectOptions(decisaoDe('a'), opcao)
+
+      expect(screen.queryByText(/já existe um pagamento/)).not.toBeInTheDocument()
+      expect(within(decisaoDe('a')).queryByText(/^Registrar mesmo assim/)).not.toBeInTheDocument()
+
+      if (opcao === 'transfer:outra') {
+        await userEvent.selectOptions(
+          screen.getByRole('combobox', { name: /Conta de onde saiu/ }),
+          CONTA_CORRENTE,
+        )
+      }
+      recusar = false
+      await importar()
+      await waitFor(() => expect(corpos()).toHaveLength(2))
+      expect(corpos()[1][0]).not.toHaveProperty('allowDuplicate')
+    })
+
+    it('trocar só a CONTA do segundo seletor também limpa a liberação', async () => {
+      rotearApi({
+        lote: LOTE_DE_FATURA,
+        linhas: [pagamento('a', { suggestedCounterpartAccountId: null })],
+        confirm: () => recusa(['a', 'existing_transfer']),
+      })
+      renderRevisao()
+      await screen.findByRole('combobox', { name: /Decisão para Recebido a,/ })
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer')
+      const conta = () => screen.getByRole('combobox', { name: /Conta de onde saiu/ })
+      await userEvent.selectOptions(conta(), NUBANK)
+      await importar()
+      await screen.findByText('Nada foi importado')
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer:mesmo')
+      expect(conta()).toHaveValue(NUBANK)
+
+      await userEvent.selectOptions(conta(), CONTA_CORRENTE)
+      expect(decisaoDe('a')).toHaveValue('transfer')
+      expect(screen.queryByText(/já existe um pagamento/)).not.toBeInTheDocument()
+    })
+
+    it('recusa que não aponta linha conhecida ainda diz que nada entrou', async () => {
+      rotearApi({
+        lote: LOTE_DE_FATURA,
+        linhas: [pagamento('a')],
+        confirm: () => recusa(['desconhecida', 'existing_transfer']),
+      })
+      renderRevisao()
+      await screen.findByRole('combobox', { name: /Decisão para Recebido a,/ })
+      await userEvent.selectOptions(decisaoDe('a'), 'transfer')
+      await importar()
+      expect(await screen.findByText(/^Nada foi importado: um dos registros/)).toBeInTheDocument()
+    })
+  })
+
   describe('transferências detectadas (spec 0005)', () => {
     const INTERNA_1 = linha({
       id: 'row-int-1',
@@ -720,11 +1017,11 @@ describe('ImportReviewScreen', () => {
         within(destino)
           .getAllByRole('option')
           .map((o) => o.textContent),
-      ).toEqual(['Escolha a conta', 'Cartão C6', 'Nubank'])
+      ).toEqual(['Escolha a conta', 'Nubank'])
 
       // Sem escolher, o confirm nem sai.
       await userEvent.click(screen.getByRole('button', { name: /^Importar 2 lançamentos/ }))
-      expect(await screen.findByText('Escolha a conta de destino.')).toBeInTheDocument()
+      expect(await screen.findByText('Escolha a conta.')).toBeInTheDocument()
       expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/confirm'))).toBe(false)
     })
 

@@ -197,7 +197,7 @@ describe('AiScreen', () => {
       'As descrições vão como você as vê no app — e costumam trazer o nome de quem pagou ou recebeu, e o que a pessoa escreveu na mensagem do Pix.',
     )
     const linhaDoQueNaoVai = screen.getByText(
-      'Não vão: saldos, instituição, agência e número de conta, dias de fatura, seu nome e e-mail de cadastro, nem identificador de lançamento.',
+      'Não vão: compras no cartão de crédito, saldos, instituição, agência e número de conta, seu nome e e-mail de cadastro, nem identificador de lançamento.',
     )
 
     // Guarda de regressão da redação antiga, que NEGAVA o que de fato sai.

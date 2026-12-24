@@ -66,6 +66,16 @@ describe('arquitetura do frontend', () => {
     expect(violacoes).toEqual([])
   })
 
+  it('componente base e lib não importam de feature', () => {
+    // O que duas features compartilham desce para cá; se importasse de volta,
+    // uma feature chegaria à outra por dentro do componente (spec 0011).
+    const violacoes = ['components', 'lib']
+      .flatMap((pasta) => arquivosDe(join(RAIZ, pasta)))
+      .filter((arquivo) => /from\s+['"]@\/features\//.test(readFileSync(arquivo, 'utf8')))
+      .map((arquivo) => relative(RAIZ, arquivo))
+    expect(violacoes).toEqual([])
+  })
+
   it('nenhuma feature tem barrel file', () => {
     const barris = arquivos
       .filter((arquivo) => /(^|[\\/])index\.tsx?$/.test(arquivo))

@@ -114,6 +114,10 @@ Tema por `data-theme="light|dark"` no `<html>`, com `@media (prefers-color-schem
 
 ## Referência de tom por tela
 
+> **Nota de 23/12/2026 (spec 0011).** O painel mostra Receita, Despesas e Investido, só de
+> movimentação. O cartão de crédito tem telas próprias, `/cartao` e `/cartao/compras`, e não aparece
+> em nenhuma das telas abaixo. Ver "Spec 0011" no fim do documento.
+
 - **Dashboard do mês (painel, `/`):** o "resumo do caderno" — saldo do mês, entradas vs saídas, próximos vencimentos, orçamentos estourando. Tabela e números, não mar de cards. Investimento aqui é **um** número: o líquido do mês (aportes − resgates), com sinal e podendo ser negativo — ao contrário de `/investimentos`, que não publica derivado nenhum (18/09/2026, `LICOES-FRONTEND.md`).
 - **Lançamentos:** tabela densa, filtros discretos, adição rápida (a ação mais frequente do app deve custar o mínimo de cliques).
 - **Contas recorrentes:** linha do tempo de vencimentos do mês com estado pago/pendente/atrasado.
@@ -168,6 +172,10 @@ Uma rota por passo. O indicador de passo é um `<ol>` à esquerda, não interati
 numa frase **visível** com `role="status"` — sem duplicata `sr-only`.
 
 ### Sinal do dinheiro
+
+> **Nota de 23/12/2026 (spec 0011).** Exceção à perna neutra: o **pagamento de fatura**
+> (`cardPayment`) é despesa. Leva tom e sinal de despesa, entra no subtotal do dia e não conta em `·
+> 1 transferência`. Ver spec 0011 (f).
 
 Em tabela onde receita e despesa convivem na mesma coluna, o valor usa sinal explícito
 (`MoneyText sign="always"`): `+1.600,00` / `−11,00`. Cor é reforço, nunca o portador único.
@@ -303,6 +311,10 @@ Na célula "Categoria" de `BlocoProntas`, `BlocoDecisao` e do bloco de transfer�
 
 ### (c) Bloco "Transferências detectadas"
 
+> **Nota de 23/12/2026 (spec 0011).** Deixam de valer, aqui e na tabela (g): o apoio do bloco e os
+> rótulos das opções de `pagamento_de_fatura` (`Registrar como transferência para…`, `Importar como
+> despesa mesmo assim`). Os textos em vigor estão na spec 0011 (i).
+
 **Posição**: segundo bloco — entre `Precisam da sua decisão` e `Prontas para importar`. A ordem é
 um gradiente de trabalho: perguntas abertas (bloco 1) → perguntas **com resposta proposta** (este)
 → conferência (prontas) → auditoria (fora). A linha de contagem do topo ganha o quarto item:
@@ -393,6 +405,10 @@ Padaria.`; outro erro → toast de erro genérico. Nunca re-analisa o lote.
 
 ### (e) `AutoCategorizeDialog`
 
+> **Nota de 23/12/2026 (spec 0011).** O diálogo passa a servir também ao cartão, com rota e
+> substantivo próprios. Os textos abaixo valem para a movimentação; os do cartão estão na spec 0011
+> (d).
+
 **Gatilho**: na faixa de pendência de `/lancamentos` (`Alert tone="warning"`), o slot `action`
 passa a ter dois botões (`display: flex; gap: var(--space-2); flex-wrap: wrap`):
 `Button variant="primary" size="sm"` **`Categorizar automaticamente`** e o atual `Ver só esses 12`
@@ -430,6 +446,10 @@ lançamentos categorizados.` com o número **real** do servidor (0 → `Nada foi
 lançamentos já tinham categoria.`), invalida `transactions`.
 
 ### (f) Tela `/transferencias`
+
+> **Nota de 23/12/2026 (spec 0011).** A tela mostra só transferências **entre contas**: os filtros
+> não listam cartão, e pagamento de fatura não aparece aqui. Deixa de valer, aqui e na tabela (g), o
+> trecho "ou o pagamento de uma fatura" do vazio. Ver spec 0011 (j).
 
 **Casca**: item `Transferências` na navegação, logo depois de `Lançamentos`, ícone
 `TransfersIcon`. `document.title` `Transferências · HomeFinance`. Largura `62rem`, mesmo
@@ -562,6 +582,10 @@ Erro: `Alert tone="error" title="Não foi possível carregar as transferências.
 As strings do atalho de categorização em `/lancamentos` estão na tabela própria de (h).
 
 ### (h) Atalho de categorização em `/lancamentos` (emenda §11 da spec 0005, 17/09/2026)
+
+> **Nota de 23/12/2026 (spec 0011).** O controle e o editor vão para `components/` e servem também a
+> `/cartao/compras`. O comportamento é o descrito aqui; o que muda no cartão é o substantivo e a
+> rota, na spec 0011 (d). Linha de pagamento de fatura não abre o editor.
 
 **O que é**: a célula `Sem categoria` de uma linha `income`/`expense` vira um controle de
 revelação (padrão APG *disclosure*) que abre, **na própria linha**, um editor com o `<select>` de
@@ -1191,6 +1215,14 @@ Itens do modo trocar — (h) §1-bis e emenda §19 (18/09/2026):
 
 ## E6a — relatório por categoria: `/relatorios/categorias` e a primeira rosca (ADR-027, 17/09/2026)
 
+> **Nota de 23/12/2026 (spec 0011).** O relatório passa a ser só de movimentação. Deixam de valer,
+> em (d), (i) e no item 16 do checklist: as opções `Despesas no crédito` e `Despesas no débito`, com
+> seus títulos, apoios, `caption`, vazios e valores de URL, e a tradução para `accountGroup`.
+> `Natureza` tem **duas** opções, `Despesas` e `Receitas`. Muda também o apoio de despesas, entra a
+> linha `Pagamento de fatura`, e `categoryId: null` deixa de identificar sozinho o `Sem categoria`.
+> Ver spec 0011 (g). A rosca e a tabela vão para `components/` e servem também a `/cartao` (spec
+> 0011 (b)).
+
 Estende E2 e E2c sem revogar nada: `grayscale(1)` continua sendo o aceite e os quatro portadores
 de estado continuam os únicos. É o **primeiro gráfico do produto** (ADR-021: SVG próprio, sem
 biblioteca), e por isso esta seção também fixa o que todo gráfico seguinte herda: cor de marca só
@@ -1646,6 +1678,10 @@ palavras, nunca travessão; nada de "gráfico interativo", "insights" ou "visão
     reaparece na `.secundaria`, e a página não rola na horizontal.
 
 ## Casca — barra de navegação inferior do celular (emenda de 17/09/2026)
+
+> **Nota de 23/12/2026 (spec 0011).** As medidas e as regras de rótulo continuam valendo. A barra
+> segue com sete células, mas a composição mudou: entra `Cartão`, e `Categorias` vai para o
+> `UserMenu` no celular. Ver spec 0011 (a).
 
 A E6a levou a navegação de 5 para 6 itens e o rótulo passou a quebrar em pedaços sem hífen
 (`Transf/erênci/as`, `Categ/orias`). A regra abaixo fecha o assunto **para sempre**, inclusive
@@ -2139,6 +2175,9 @@ servidor devolveu**, nunca o da prévia.
 
 ### (g) O que muda em `/lancamentos` — a faixa do mês (spec 0006 §3.5.2)
 
+> **Nota de 23/12/2026 (spec 0011).** `Saiu` e `Resultado` não somam compras do cartão e passam a
+> somar os pagamentos de fatura, que **não** entram em `Fora destes números`. Ver spec 0011 (f).
+
 `Entrou`, `Saiu` e `Resultado` deixam de somar os marcados. Sem explicação, o mês encolheria
 sozinho — mentira por omissão. A explicação **não** entra como um quarto item depois de
 `Resultado`: ali ela seria exatamente o remendo que aparenta ser, e disputaria o fim da frase com
@@ -2185,6 +2224,10 @@ são o ícone mais genérico que existe), cofrinho (é poupança, e some a 20 px
 ```
 
 ### (i) Casca — o 7º item e o piso da barra inferior
+
+> **Nota de 23/12/2026 (spec 0011).** O oitavo destino chegou, `Cartão`, e a saída não foi
+> sub-navegação: ele ocupa a célula de `Categorias`, que no celular vai para o `UserMenu`. N
+> continua 7 e o piso não muda. Ver spec 0011 (a).
 
 A navegação vai a **sete** itens. A emenda de 17/09/2026 continua valendo inteira; só o piso muda,
 agora com a fórmula explícita, para o 8º item não precisar de arqueologia:
@@ -2293,6 +2336,10 @@ pontuação é texto em `tabular-nums` e 100 nunca aparece; nada de "carteira", 
 "rentabilidade", "posição", "meta", "acumulado", "visão geral" ou "seus investimentos crescendo".
 
 ### (l) `/categorias` com as quatro naturezas (T4a, 18/09/2026)
+
+> **Nota de 23/12/2026 (spec 0011).** A *Emenda de 18/09/2026 (ADR-032)* desta seção, que deu quatro
+> opções ao `Natureza` de `/relatorios/categorias`, está **revogada**: voltam a ser duas, `Despesas`
+> e `Receitas`. A proibição de acrescentar `Investimento` e `Resgate` continua. Ver spec 0011 (g).
 
 A tela de categorias não ganha estrutura nova: é o mesmo bloco, o mesmo diálogo e o mesmo
 `KeywordsField`, quatro vezes (spec 0006 §3.1). O que ela ganha é **vocabulário** — e é aqui que a
@@ -2484,6 +2531,12 @@ arquivadas, o balde precisa de chave própria (`groupKey`) — e não do rótulo
 25. Nenhum grupo sem subcategoria aparece no topo de um seletor de categoria, fora do seu lugar.
 
 ## E2d — o filtro de tipo em `/lancamentos` (spec 0004 §1.6, 18/09/2026)
+
+> **Nota de 23/12/2026 (spec 0011).** O filtro tem **seis** escolhas: entra `Pagamentos de fatura`
+> (`?tipo=pagamentos-de-fatura`), depois de `Despesas` e contido nela. Os apoios de Tudo, receitas e
+> despesas passam a dizer "das contas" / "nas contas"; `Conta` não lista cartão; e `Transferências`
+> deixa de trazer pagamento de fatura. Onde (a), (e) e (h) disserem o contrário, vale a spec 0011
+> (f).
 
 Pedido do usuário: *"filtros melhores para ver somente despesas"*. Uma escolha única entre
 **Tudo · Receitas · Despesas · Transferências · Investimentos**, resolvida no servidor
@@ -2827,6 +2880,13 @@ para não mentir.
 
 ## E4a — o painel: a faixa de resumo do mês (spec 0008, 18/09/2026)
 
+> **Nota de 23/12/2026 (spec 0011).** A segunda linha passa a ser **`Despesas do mês`**
+> (`expenseCents`, `expenseCount`). Deixam de valer, em toda esta seção: a linha `Gasto no cartão de
+> crédito`, seu lugar na ordem ratificada em 18/09, os campos `creditCard*`, o estado "sem cartão"
+> com `Ir para contas`, a condição do cartão arquivado e os itens 6 (na parte do cartão) e 9 do
+> checklist. Forma, medidas, investimento, refetch, erro e acessibilidade continuam. Ver spec 0011
+> (e).
+
 Primeira fatia da E4. O painel deixa de ser placeholder e passa a responder três perguntas do mês
 selecionado — quanto entrou, quanto o cartão comeu, quanto ficou investido. Estende E2, E2c, E6a,
 E7 e E2d sem revogar nada: `grayscale(1)` continua sendo o aceite, a cor cromática continua com
@@ -3084,6 +3144,10 @@ implementa o item de menu, a janela de trabalho e a seção **Exportar**.
 
 ### (a) Casca — a barra do celular fecha em **sete** células
 
+> **Nota de 23/12/2026 (spec 0011).** A regra das sete células e a conta abaixo continuam. A
+> composição mudou: `Cartão` entra na barra e `Categorias` passa ao `UserMenu` no celular, acima de
+> `IA`. Ver spec 0011 (a).
+
 `IA` é o oitavo destino do produto, e **não** ganha célula na barra inferior. Regra nova, e ela vale
 para tudo que vier depois: **ferramenta não ocupa célula da barra.**
 
@@ -3204,6 +3268,9 @@ mostra. O que a regra do projeto proíbe é **prometer um caminho que não leva 
 frase honesta sobre o que ainda não chegou não é isso.
 
 ### (e) A seção Exportar — e o aviso como prosa
+
+> **Nota de 23/12/2026 (spec 0011).** O prompt deixa de levar contas de cartão e compras no cartão,
+> e a terceira linha do aviso muda. O texto em vigor está na spec 0011 (j).
 
 A ordem é normativa, e é esta:
 
@@ -3443,6 +3510,10 @@ lançamento na janela e o bloco B dizia `0 de 0` — daí a frase `sem lançamen
 
 ### (h) A seção Reprocessar — o que a E9c concretizou (21/09/2026)
 
+> **Nota de 23/12/2026 (spec 0011).** A seção alcança só movimentação e passa a contar também os
+> pagamentos de fatura reconhecidos (`cardPaymentsPaired`): "nada a reprocessar" exige que eles
+> também sejam zero. Ver spec 0011 (j).
+
 A fatia **E9c** implementa a seção `3 · Reprocessar` em `features/ai/components/SecaoReprocessar.tsx`,
 com a lógica sem JSX em `features/ai/reprocessamento.ts` e as duas chamadas em
 `features/ai/api/reprocessamento.ts`. **Não há backend novo**: a seção orquestra `POST /transfers/detect`
@@ -3600,3 +3671,454 @@ que afirma a sequência).
     **sem nenhum controle**, nem desabilitado; o `<dl>` do bloco C não é tabela.
 19. **(E9b)** O sucesso é o **relatório na própria seção**, com os números do confirm — sem toast, sem
     ilustração, sem "pronto!".
+
+---
+
+## Spec 0011 — movimentação de um lado, cartão do outro (23/12/2026)
+
+Direção normativa para T6 e T7. Decisão do usuário (`LICOES-FRONTEND.md`, 23/12/2026): movimentação
+e cartão de crédito nunca aparecem na mesma visualização. As seções antigas que esta entrega supera
+levam nota datada no lugar; onde houver dúvida, **vale esta seção**.
+
+**Nenhum token novo e nenhum componente base novo.** Entra um ícone (`CardIcon`). Todo o resto é
+reuso: `DataTable`, `DonutChart`, `Swatch`, `Panel`, `Select`, `TextLink`, `Badge`, `MoneyText`,
+`EmptyState`, `Alert`, `Dialog`, `Skeleton` e o editor de categoria.
+
+Três regras que decidem os casos não escritos aqui:
+
+1. **A palavra "crédito" e o nome de um cartão só aparecem em `/cartao*`, `/contas` e `/importar`.**
+   Nas demais telas não há opção, coluna, total nem link para o cartão. A exceção é a expressão
+   `Pagamento de fatura` (e os textos que a explicam), porque o pagamento é dinheiro que saiu da
+   conta. O aviso de `/ia` também cita o cartão, para dizer que ele não vai no prompt.
+2. **Pagamento de fatura é uma despesa sem categoria possível, e não uma pendência.** Ele soma em
+   Despesas, nunca é `Sem categoria`, nunca usa `--warning` e nunca abre o editor.
+3. **No cartão se diz "compra", na movimentação se diz "lançamento".**
+
+### (a) Navegação — `Cartão` entra, `Categorias` cede a célula no celular
+
+Ordem: `Painel` · `Lançamentos` · `Transferências` · `Investimentos` · `Relatórios` · **`Cartão`** ·
+`Contas` · `Categorias` | `IA`. As telas de movimentação ficam juntas, o cartão vem depois delas e
+antes do cadastro.
+
+| | Desktop (≥ 52rem) | Celular (< 52rem) |
+|---|---|---|
+| `Cartão` | 6º item da lateral | 6ª célula da barra, entre `Relatórios` e `Contas` |
+| `Categorias` | 8º item, como hoje | sai da barra e vai para o `UserMenu`, acima de `IA` |
+| `IA` | grupo ferramentas, como hoje | `UserMenu`, como hoje |
+
+- **A barra continua com sete células**, e por isso o piso só-ícone (`21.3125rem`) e `--nav-bar-h`
+  não mudam. Oito células apagariam os rótulos de toda a navegação em 360–393 px (tabela da spec
+  0010 (a)). `Cartão` é consulta frequente e merece a célula; `Categorias` é cadastro, e o caminho
+  diário para categorizar é a própria linha do lançamento ou da compra.
+- `Categorias` no celular: `display: none` no `<li>`, por classe própria — **sem** o filete de
+  `.navFerramenta`, que no desktop continua só em `IA`. No `UserMenu`, `<Link>` com a mesma forma e o
+  mesmo `hidePopover()` do link de `IA`, `TagsIcon size={16}`, `search={{ mes }}`. Um `<hr>` só,
+  acima dos dois.
+- `Cartão`: `to: '/cartao'`, `rotulo: 'Cartão'` sem hífen suave (conferir a 360 px que cabe em uma
+  linha da célula). `exact: false`: o item fica ativo também em `/cartao/compras`. Estado ativo é o
+  de hoje — peso 600, `--accent`, fundo a 88% e barra de 3 px (à esquerda no desktop, no topo no
+  celular), com `aria-current="page"`.
+- **`CardIcon`** (`components/icons/`, contrato de `types.ts`, traço 1.5): o cartão visto de frente,
+  com a tarja. Distingue-se do `WalletIcon` pela silhueta fechada, sem aba.
+
+```
+<rect x="3.75" y="5.75" width="16.5" height="12.5" rx="1.5" />
+<path d="M3.75 9.75h16.5" />
+<path d="M7.25 14.25h3.5" />
+```
+
+### (b) `/cartao` — gastos no cartão por categoria
+
+É a tela de `/relatorios/categorias` (E6a) com outro conjunto de dados: mesma largura (`62rem`),
+mesma rosca, mesma tabela, mesma expansão de grupo, mesmos estados de refetch. A tabela e a rosca
+são o componente compartilhado que T6 move para `components/`; a tela só passa palavras, linhas e
+destinos dos links. Soma todos os cartões, e não há seletor de cartão.
+
+```
+Gastos no cartão                              [Categorizar automaticamente]
+Para onde foi o que você comprou no cartão em setembro.
++-------------------------------------------------------------------------+
+| Ver todas as compras                          R$ 3.214,90 em 47 compras |  <- .faixa
+|                         ( rosca + legenda )                             |
+| Categoria                        Compras   Participação          Valor  |
+| # Alimentação · Ver compras           21         42,10%       1.353,47  |
+| # Sem categoria · Categorizar          6          8,30%         266,84  |
+| Total                                 47        100,00%       3.214,90  |
+|-------------------------------------------------------------------------|
+| Créditos no cartão                                          R$ 120,00   |  <- <dl>, fora da tabela
+| 2 lançamentos · estornos e pagamentos recebidos. Não diminuem o total.  |
++-------------------------------------------------------------------------+
+```
+
+- **Cabeçalho**: `<h1>` + apoio à esquerda. À direita, `Button variant="secondary"`
+  `Categorizar automaticamente`, só quando existe o item `bucket: "uncategorized"`. Ele abre o
+  diálogo de (d).
+- **Faixa**: à esquerda, onde o outro relatório tem o `Natureza`, o `TextLink` `Ver todas as
+  compras` → `/cartao/compras?mes=`. À direita, o resumo.
+- **Links das linhas**: grupo e subcategoria → `Ver compras` (`?categoria=`); `Sem categoria` →
+  `Categorizar` (`?semCategoria=1`). `Sem subcategoria` continua sem link. Todos levam o `mes`.
+- **Categoria de investimento aparece aqui como qualquer outra**: é a única tela que a mostra no
+  cartão.
+- **Créditos no cartão**: uma `<dl>` de um item no mesmo `Panel`, depois da tabela,
+  `border-block-start: 1px solid var(--border)`, `padding: var(--space-3) var(--space-4)`, com a
+  anatomia de `.linha`/`.termo`/`.valor` da E4a. Valor em `MoneyText format="currency"`, **neutro,
+  sem sinal e em peso normal**: não é receita, não entra no `<tfoot>`, na rosca, no resumo nem na
+  participação, e a tela não exibe "líquido". Com `credits.count === 0` a linha não existe. Sem link:
+  a lista de compras não mostra créditos.
+
+**Estados**
+
+- *Carregando*: `DonutChart loading`, `DataTable loading`, resumo em `Skeleton width="11rem"`. O
+  link da faixa já funciona. Nem botão de categorizar nem linha de créditos antes do dado.
+- *Refetch* (troca de mês): quadro a 0,6 com `aria-busy`, inclusive a linha de créditos.
+- *Vazio* (`items` vazio): `EmptyState` no lugar da rosca e da tabela, sem resumo e sem o link da
+  faixa. Se houver créditos no mês, a linha de créditos **continua** abaixo do vazio.
+- *Só `Sem categoria`* não é vazio.
+- *Erro*: `Alert tone="error"` no lugar do painel, com `Tentar de novo`.
+
+**Celular**: como a E6a — a figura empilha, a coluna `Compras` some e reaparece sob o nome
+(`21 compras`). O botão do cabeçalho desce para baixo do apoio. Na linha de créditos o valor fica
+ancorado na primeira linha e o texto quebra à esquerda dele.
+
+| Onde | Texto |
+|---|---|
+| `document.title` | `Gastos no cartão · HomeFinance` |
+| `<h1>` / apoio | `Gastos no cartão` / `Para onde foi o que você comprou no cartão em setembro.` |
+| Faixa | `Ver todas as compras` · `R$ 3.214,90 em 47 compras` / `R$ 45,00 em 1 compra` |
+| `<figcaption>` | o da E6a (i) |
+| `caption` | `Gastos no cartão por categoria em setembro de 2026` |
+| Colunas | `Categoria` · `Compras` · `Participação` · `Valor` |
+| Link do grupo | `Ver compras` (`aria-label` `Ver as compras de Alimentação em setembro`) |
+| Link do sem categoria | `Categorizar` (`aria-label` `Categorizar as compras sem categoria de setembro`) |
+| Créditos | `Créditos no cartão` — `2 lançamentos · estornos e pagamentos recebidos. Não diminuem o total.` / `1 lançamento · estorno ou pagamento recebido. Não diminui o total.` |
+| Vazio | `Nenhuma compra no cartão em setembro de 2026.` — `O relatório aparece assim que a fatura do mês for importada.` — `Importar fatura` |
+| Erro | `Não foi possível carregar os gastos no cartão.` — `Tentar de novo` |
+
+`Importar fatura` navega para `/importar` com `Fatura do cartão` já escolhida, pelo state do
+roteador, nunca pela query string (ver (h)).
+
+### (c) `/cartao/compras` — a lista
+
+A tabela de `/lancamentos` sem o que não se aplica: sem `Tipo`, sem `Conta`, sem
+`Entrou · Saiu · Resultado`. Só compras (`kind=expense`); créditos e pagamentos não entram.
+
+- **Cabeçalho**: `<h1>` + apoio; à direita, `TextLink` `Ver por categoria` → `/cartao?mes=`. Com
+  `semCategoria=1` e ao menos uma compra, também `Button variant="secondary"`
+  `Categorizar automaticamente`.
+- **Faixa**: um `Select density="compact" label="Categoria"` e, à direita, o resumo do filtro
+  (`summary` do servidor).
+  - Placeholder `Todas as categorias` (nenhuma chave na URL); primeira opção `Sem categoria`
+    (`?semCategoria=1`); depois a árvore de despesa e de investimento, em `<optgroup>` por grupo.
+    Um controle só torna impossível a combinação que a API recusa com 400.
+  - Grupo com filhas: a primeira opção do `<optgroup>` é `Alimentação (grupo inteiro)`, que traz as
+    subcategorias. É nela que o link do relatório cai.
+  - Arquivadas entram com o sufixo ` (arquivada)`: o relatório leva a elas.
+  - Trocar o filtro não tira o foco do `Select`, fecha o editor aberto e descarta o cursor.
+- **Tabela** agrupada por dia, na ordem do servidor. O cabeçalho do dia tem só a data, **sem
+  subtotal**. Colunas: `Cartão` (min, `hideBelow: 'sm'`) · `Categoria` (min, `hideBelow: 'sm'`) ·
+  `Descrição` · `Valor` (end, min) · `Ações` (cabeçalho oculto).
+  - `Valor` neutro, sem sinal e `plain`: a tela inteira é de compras, e cor e sinal só entram onde a
+    palavra não está.
+  - Celular: `Cartão Nubank · {controle de categoria}` como `.secundaria` sob a descrição.
+- **Corrigir a categoria**: o mesmo controle e o mesmo editor da E2c (h), nos dois modos, com as
+  fichas de aprender. O passo (c) da sequência chama a rota de categorização **do cartão**, então
+  a palavra-chave só alcança outras compras. Gravou e a linha saiu do filtro: o foco segue a regra
+  da E2c (h) §4. Não há segunda frase no toast — o filtro é de categoria, e a causa é evidente.
+- **Excluir**: `Button variant="quiet" size="sm"` com `TrashIcon`, que abre o
+  `ExcluirLancamentoDialog` com o texto de compra. `Cancelar` devolve o foco ao botão; depois de
+  excluir, o foco vai ao excluir da linha seguinte, senão da anterior, senão ao `<h1>`. Erro fica
+  dentro do diálogo, que continua aberto.
+- **Paginação**: o rodapé de `/lancamentos`, com 50 por página e a mesma recuperação de erro.
+
+**Estados**: *carregando* — `DataTable loading` e `Skeleton width="9rem"` no resumo, com o filtro
+ativo (sem opções até a árvore chegar; se o filtro já vier da URL, o placeholder é
+`Carregando categorias…`). *Erro* — `Alert` no lugar do painel. *Categoria da URL que não existe*
+(404) — o mesmo `Alert`, com `Mostrar todas as compras` no lugar de `Tentar de novo`.
+
+| Onde | Texto |
+|---|---|
+| `document.title` | `Compras no cartão · HomeFinance` |
+| `<h1>` / apoio | `Compras no cartão` / `O que foi comprado no cartão em setembro.` |
+| Link do cabeçalho | `Ver por categoria` |
+| Resumo | `R$ 1.353,47 em 21 compras` / `R$ 45,00 em 1 compra` |
+| `caption` | `Compras no cartão em setembro, agrupadas por dia` · com categoria: `Compras em Alimentação em setembro, agrupadas por dia` · `Compras sem categoria em setembro, agrupadas por dia` |
+| Colunas | `Cartão` · `Categoria` · `Descrição` · `Valor` · `Ações` |
+| Vazio sem filtro | `Nenhuma compra no cartão em setembro.` — `As compras aparecem aqui quando a fatura do mês é importada.` — `Importar fatura` |
+| Vazio por categoria | `Nenhuma compra em Alimentação em setembro.` — `Troque a categoria no filtro ou volte para todas.` — `Mostrar todas as compras` |
+| Vazio sem categoria | `Nenhuma compra sem categoria em setembro.` — `As compras deste mês não esperam nenhuma decisão sua.` — `Mostrar todas as compras` |
+| Rodapé | `Mostrando 50 de 80 compras` · `Carregar mais 30` · `80 compras — é tudo o que existe no filtro.` / `1 compra — é tudo o que existe no filtro.` |
+| Anúncio (`role="status"`, `sr-only`) | `Mais 30 compras carregadas. 80 de 80.` / `Mais 1 compra carregada. 51 de 51.` |
+| Erro da lista | `Não foi possível carregar as compras.` — `Tentar de novo` |
+| Erro ao carregar mais | `Não foi possível carregar mais compras.` — `Tentar de novo` |
+| Categoria inexistente | `Não encontramos esta categoria.` — `Ela pode ter sido excluída.` — `Mostrar todas as compras` |
+| Botão excluir (`aria-label`) | `Excluir {descrição}, {data por extenso}, {valor}` |
+| Diálogo — título | `Excluir esta compra?` |
+| Diálogo — descrição | `Mercado Central · 12/09/2026 · R$ 84,90 · Cartão Nubank` |
+| Diálogo — corpo | `A compra sai da lista e dos gastos do mês, e a dívida do cartão é recalculada.` |
+| Diálogo — botões | `Cancelar` · `Excluir compra` |
+| Toast | `Compra excluída.` |
+
+### (d) O editor e a categorização automática nos dois lados
+
+Os componentes são os mesmos; muda o substantivo. T6 recebe da tela `alvo: 'lancamento' | 'compra'`
+e a função de API, e as frases saem de **uma** tabela por alvo, por causa da concordância. A coluna
+da esquerda é o texto ratificado na E2c e não muda.
+
+| Texto | Movimentação | Cartão |
+|---|---|---|
+| Descrição do diálogo | `… aos lançamentos sem categoria. O que já tem categoria não muda.` | `Setembro de 2026 · aplica as palavras-chave das categorias às compras no cartão sem categoria. O que já tem categoria não muda.` |
+| Confirmar | `Categorizar 12 lançamentos` / `Categorizar 1 lançamento` | `Categorizar 12 compras` / `Categorizar 1 compra` |
+| Vazio | `Nenhum lançamento receberia categoria.` — `… destes 18 lançamentos. …` | `Nenhuma compra receberia categoria.` — `As palavras-chave cadastradas não batem com as descrições destas 18 compras. Cadastre nas categorias o nome do estabelecimento como ele aparece na fatura.` (`desta compra`) |
+| Vazio sem pendência | `Todos os lançamentos deste mês já têm categoria.` | `Todas as compras deste mês já têm categoria.` |
+| `<details>` | `Ver os 18 lançamentos e o motivo` | `Ver as 18 compras e o motivo` / `Ver a compra e o motivo` |
+| Toast do diálogo | `12 lançamentos categorizados.` … | `12 compras categorizadas.` / `1 compra categorizada.` / `Nada foi categorizado — as compras já tinham categoria.` |
+| Dica da ficha | `… vale para os outros lançamentos sem categoria de setembro e para as próximas importações.` | `«mercado» vira palavra-chave de Alimentação — vale para as outras compras no cartão sem categoria de setembro e para as próximas importações.` |
+| Toast do editor | `Lançamento categorizado como Alimentação.` | `Compra categorizada como Alimentação.` |
+| Trecho dos outros | `mais 7 lançamentos de setembro categorizados` … | `mais 7 compras de setembro categorizadas` / `mais 1 compra de setembro categorizada` / `nenhuma outra compra de setembro categorizada` |
+| Falha em (b) | `… mas o lançamento não foi categorizado.` / `… mas o lançamento continua em Transporte.` | `… mas a compra não foi categorizada. Tente de novo.` / `… mas a compra continua em Transporte. Tente de novo.` |
+| Falha em (c) | `… use Categorizar automaticamente na faixa.` | `«mercado» adicionada e compra categorizada, mas as outras do mês não foram — use Categorizar automaticamente em Gastos no cartão.` · trocar: `«uber» adicionada e categoria trocada para Lazer, mas as outras do mês não foram categorizadas — use Categorizar automaticamente em Gastos no cartão.` |
+
+Demais textos do diálogo e do editor (títulos, `12 de 18 recebem categoria.`, grupos, motivos,
+`Trocar categoria`, 409) são neutros e valem para os dois.
+
+**Cache**: as consultas do cartão ficam sob o prefixo `['transactions', 'card', …]`. Corrigir,
+excluir ou parear em qualquer tela invalida `['transactions']` e relê os dois lados; excluir também
+invalida `['accounts']`.
+
+### (e) Painel — `Receita`, `Despesas`, `Investido`
+
+A faixa da E4a, com a mesma `<dl>`, as mesmas medidas e os mesmos estados. Troca-se só a linha do
+meio.
+
+| Linha | Valor | Contagem |
+|---|---|---|
+| `Receita do mês` | `incomeCents`, neutro, sem sinal | `incomeCount` |
+| **`Despesas do mês`** | `expenseCents`, neutro, sem sinal | `expenseCount` |
+| `Investido no mês` | `investmentNetCents`, `sign="always"`, neutro | `investmentCount` + a frase do líquido |
+
+- `Despesas do mês` já inclui os pagamentos de fatura. A faixa **não** os destaca, não cita o cartão
+  e não aponta para `/cartao`.
+- O estado "sem cartão" (traço + `Ir para contas`) deixa de existir: despesa zerada é `R$ 0,00` e
+  `nenhum lançamento`. O traço de "sem categoria de investimento" continua.
+- Carregando, refetch, erro, celular e acessibilidade: E4a (c) e (d). O rótulo novo é curto e não
+  quebra a 375 px.
+
+### (f) `Pagamento de fatura` em `/lancamentos`
+
+A linha é reconhecida por `cardPayment === true`, **nunca** por `kind`: o `kind` dela é
+`transfer_out`, e todo teste de transferência da tela (selo, tom, subtotal, contagem do dia,
+diálogo) consulta `cardPayment` antes.
+
+- **Linha**: `Categoria` = `Badge` neutra `Pagamento de fatura` (não abre o editor); `Descrição` = a
+  do extrato; `Valor` = `−2.859,82` com `tone="semantic" sign="always"`, como toda despesa. Celular:
+  `Nubank · Pagamento de fatura`. O cartão que recebeu **não** é nomeado.
+- **Dia**: entra no subtotal e não conta no sufixo `· 1 transferência`.
+- **Faixa**: está dentro de `Saiu` e de `Resultado`. Não vai para `Fora destes números`.
+- **Pendência**: não entra em `Sem categoria`, nem na contagem nem no filtro.
+- **Filtro `Tipo`**: `Tudo` · `Receitas` · `Despesas` · **`Pagamentos de fatura`** ·
+  `Transferências` · `Investimentos`. URL `?tipo=pagamentos-de-fatura`. Vem logo depois de
+  `Despesas` porque está contido nela: a mesma linha aparece nos dois filtros.
+  - `semCategoria` **e** `categoria` são descartados com este tipo, em `validarBusca` e em
+    `aplicarNaBusca`: a combinação é vazia por construção, e o tipo vence.
+  - A coluna `Categoria` não existe sob este filtro (o selo se repetiria em toda linha), como em
+    `Transferências`. O subtotal do dia fica. Faixa: só `Saiu 2.859,82`, sem segunda linha.
+- **Filtro `Conta`**: só contas que não são cartão. Conta da URL que responde 404 (link antigo de
+  cartão, conta excluída) mostra `Alert` com saída, e não `Tentar de novo`, que nunca resolveria. A
+  mesma regra vale em `/transferencias`.
+
+| Onde | Texto |
+|---|---|
+| Apoio — Tudo / receitas / despesas | `Tudo o que entrou e saiu das contas em setembro.` / `O que entrou nas contas em setembro.` / `O que saiu das contas em setembro.` |
+| Apoio — pagamentos | `O que saiu das contas para pagar a fatura do cartão em setembro.` |
+| `document.title` | `Pagamentos de fatura · Lançamentos · HomeFinance` |
+| `caption` | `Pagamentos de fatura de setembro, agrupados por dia` |
+| Vazio | `Nenhum pagamento de fatura em setembro.` — `O pagamento aparece aqui quando a saída da conta é registrada para o cartão, na importação ou em Reprocessar transferências.` — `Mostrar todos os tipos` |
+| Vazio com conta | `Nenhum pagamento de fatura na Nubank em setembro.` — descrição e botões da E2d (h) |
+| Conta inexistente | `Não encontramos esta conta.` — `Ela pode ter sido excluída ou não fazer parte desta tela.` — `Mostrar todas as contas` |
+| Excluir — título | `Excluir este pagamento de fatura?` |
+| Excluir — descrição | `07/09/2026 · R$ 2.859,82 · Nubank` |
+| Excluir — corpo | `O pagamento sai de Despesas e o saldo da conta é recalculado. A entrada no cartão também é apagada: a dívida do cartão volta a subir R$ 2.859,82.` |
+| Excluir — botões | `Cancelar` · `Excluir pagamento` |
+| Toast | `Pagamento de fatura excluído. A dívida do cartão voltou.` |
+| Aviso vindo da importação | título `Falta registrar o pagamento da fatura` — `O pagamento de R$ 2.859,82 de 07/09/2026, na Nubank, ficou de fora da importação. Despesas está menor que o real nesse valor, e a dívida do cartão não diminuiu. Importe o extrato de novo e registre o pagamento na revisão.` |
+
+A consequência no cartão está em **texto corrido** no corpo do diálogo, ligado por
+`aria-describedby`; não é ícone nem cor.
+
+### (g) `Pagamento de fatura` em `/relatorios/categorias`
+
+- **`Natureza`** volta a duas opções, `Despesas` e `Receitas`. `?natureza=despesas-credito` e
+  `?natureza=despesas-debito` somem na validação e abrem em Despesas.
+- **A linha** vem na posição que o servidor deu, em nível de grupo: `Swatch`, nome em peso 600, sem
+  seta de expandir. Link `Ver lançamentos` → `/lancamentos?tipo=pagamentos-de-fatura`, com
+  `aria-label="Ver os pagamentos de fatura de setembro"`. Nunca aponta para `/cartao`.
+- **Na rosca** é uma fatia comum da rampa de tinta (`--chart-1..4`), na ordem de valor. Não usa
+  `--chart-pending`: nada espera decisão. Se cair na dobra, a fatia dobrada se chama
+  `Outras (6 linhas)` em vez de `Outras (6 categorias)`, porque pagamento não é categoria.
+- **Armadilha de implementação**: o pagamento e o `Sem categoria` têm os dois `categoryId: null`.
+  Chave de linha, nome, cor pendente e link saem de `bucket`, nunca de `categoryId === null`.
+- **Apoio** de despesas: `Para onde foi o dinheiro que saiu das contas em setembro.` Título, vazio,
+  erro e `caption` continuam os da E6a (i) para `Despesas` e `Receitas`.
+
+### (h) `/contas` e `/importar` — duas seções, nenhum total somado
+
+**`/contas`**: dois `Panel as="section" padding="none"`, empilhados, `gap: var(--space-4)`, cada um
+com `<h2>` no estilo `.tituloDaSecao` da E4a.
+
+| | `Contas` | `Cartões de crédito` |
+|---|---|---|
+| Colunas | `Conta` · `Tipo` · `Saldo` · `Ações` | `Cartão` · `Saldo` · `Ações` (`Tipo` repetiria a mesma palavra) |
+| Rodapé | `Total das contas` | **não há** |
+| `caption` | `Contas da casa, com instituição, tipo e saldo` | `Cartões de crédito da casa, com instituição, dias da fatura e saldo` |
+| Vazio | `Nenhuma conta ainda.` — texto e botão de hoje | `Nenhum cartão de crédito cadastrado.` — `Cadastre o cartão para importar a fatura.` — `Criar cartão` |
+
+- `Mostrar arquivadas` vale para as duas e sai de dentro da tabela: fica no cabeçalho da tela, antes
+  de `Nova conta`. `Nova conta` continua um botão só, com o tipo no diálogo; `Criar cartão` abre o
+  mesmo diálogo já em `Cartão de crédito`.
+- Casa sem nenhuma conta nem cartão: só a primeira seção, com o vazio dela. Erro: um `Alert` no lugar
+  das duas, porque é um pedido só. Carregando: as duas com `DataTable loading`.
+
+**`/importar`**, passo 1: a pessoa primeiro diz o que vai enviar, e a tela mostra **uma seção por
+vez**. Conta e cartão nunca dividem a mesma lista.
+
+- `<fieldset>` com `<legend>` `O que você vai importar?` e dois `<input type="radio">` nativos:
+  `Extrato da conta` (padrão) e `Fatura do cartão`. `accent-color: var(--accent)`, rótulo inteiro
+  clicável, altura mínima `--control-h`, lado a lado e empilhados abaixo de 40rem.
+- Trocar a opção muda o título do painel, o `Select` de destino e as dicas. Mantém o arquivo, limpa o
+  destino e os erros, e o foco fica no rádio.
+- Arquivo do outro lado (`expected_credit_card` / `expected_bank_account`): a tela troca a opção
+  sozinha, mantém o arquivo e mostra o aviso de recuperação de hoje, com o foco nele. Em
+  `wrong_institution`, as contas sugeridas são só as do lado escolhido.
+- Sem conta daquele lado, o `Select` dá lugar à frase e ao botão que abre o `AccountDialog`
+  preenchido; criada, a conta já vem escolhida.
+
+| Onde | `Extrato da conta` | `Fatura do cartão` |
+|---|---|---|
+| Título do painel | `Extrato da conta` | `Fatura do cartão` |
+| Destino | `Conta` — `Escolha a conta` — dica `É a conta a que este extrato pertence.` | `Cartão de crédito` — `Escolha o cartão` — dica `É o cartão a que esta fatura pertence.` |
+| Arquivo | `Arquivo do extrato` | `Arquivo da fatura` |
+| Erros | `Escolha a conta de destino.` / `Escolha o arquivo do extrato.` | `Escolha o cartão de destino.` / `Escolha o arquivo da fatura.` |
+| Sem cadastro | `Nenhuma conta cadastrada.` — `Criar conta` | `Nenhum cartão de crédito cadastrado.` — `Criar cartão` |
+| Passo 3 — botão | `Ver os lançamentos de setembro` → `/lancamentos` | `Ver as compras de setembro` → `/cartao/compras` |
+| Passo 3 — sem categoria | `12 lançamentos entraram sem categoria. Nos relatórios eles aparecem como "Sem categoria".` / `1 lançamento entrou sem categoria. Nos relatórios ele aparece como "Sem categoria".` — `Categorizar agora` → `/lancamentos?semCategoria=1` | `12 compras entraram sem categoria. Em Gastos no cartão elas aparecem como "Sem categoria".` / `1 compra entrou sem categoria. Em Gastos no cartão ela aparece como "Sem categoria".` — `Categorizar agora` → `/cartao/compras?semCategoria=1` |
+
+O destino do passo 3 é obrigatório: `/lancamentos` não mostra mais nada de uma fatura, e o botão
+antigo abriria uma tela vazia logo depois de um sucesso.
+
+### (i) Textos da revisão que ficaram falsos
+
+O texto "o gasto é contado duas vezes" cai: o pagamento agora **é** a despesa da conta, e as compras
+do cartão não somam com ele. O risco passou a ser o contrário — pular a linha e ficar com Despesas
+menor que o real. O padrão continua `Não importar`; é o texto que precisa dizer o preço disso.
+
+O rótulo depende do lado: no extrato a linha é a saída, na fatura é a entrada.
+
+| Onde | Texto |
+|---|---|
+| Apoio do bloco `Precisam da sua decisão` | `Estas linhas precisam de uma resposta sua: podem ser repetidas ou ser o pagamento de uma fatura. Nada aqui entra sem você mandar.` |
+| Grupo `Pagamento de fatura`, no extrato | `Dinheiro que saiu da conta para pagar o cartão. Registrado, ele entra em Despesas como "Pagamento de fatura" e a dívida do cartão diminui. Se ficar de fora, Despesas fica menor que o real.` |
+| Grupo `Pagamento de fatura`, na fatura | `O pagamento que o cartão recebeu. Se você já o registrou pelo extrato da conta, deixe de fora. Se não, registre com a conta que pagou.` |
+| Opções no extrato | `Não importar` · `Registrar o pagamento do Cartão Nubank` · `Registrar o pagamento de outro cartão…` (sem sugestão: `Registrar o pagamento de um cartão…`) · `Importar como despesa comum (a dívida do cartão não diminui)` |
+| Opções na fatura | `Não importar` · `Registrar como pago com Nubank` · `Registrar como pago com outra conta…` (sem sugestão: `Registrar como pago com uma conta…`) · `Importar como crédito do cartão (nada é registrado na conta)` |
+| Segundo `Select` | extrato: só cartões, `Escolha o cartão` · fatura: só contas, `Escolha a conta` |
+| Apoio de `Transferências detectadas` | `A descrição bate com a palavra-chave de outra conta da casa. Entre contas, a linha não conta como receita nem como despesa: o dinheiro só mudou de lugar. Quando a outra ponta é um cartão, ela entra em Despesas como pagamento de fatura.` |
+| Passo 3 — contagem | `Transferências e pagamentos de fatura registrados` · na frase: `2 transferências ou pagamentos de fatura registrados` / `1 transferência ou pagamento de fatura registrado` (o servidor devolve um número só) |
+| Passo 3 — pagamento de fora | `Você deixou de fora o pagamento da fatura de R$ 2.859,82, que saiu da Nubank. Despesas está menor que o real nesse valor, e a dívida do cartão não diminuiu.` — `Ver em Lançamentos` |
+
+O aviso do pagamento de fora só existe quando o lote é um **extrato**. Na fatura, deixar a linha de
+fora é o certo sempre que o extrato já a registrou, e o aviso seria alarme falso. O botão deixa de
+prometer `Registrar a transferência`, porque ele só navega.
+
+**Registro repetido (spec §15).** Quando o par que a pessoa mandou registrar repetiria um lançamento
+que a outra conta já tem, o servidor recusa o lote inteiro (422 `IMPORT_TRANSFER_ALREADY_RECORDED`).
+Nenhum componente novo: `Alert`, `Select` e a frase de evidência da linha resolvem.
+
+| Onde | Texto |
+|---|---|
+| `Alert` `warning` no topo, com foco | `Nada foi importado` — `1 linha precisa da sua decisão: o lançamento já existe na outra conta. Decida e importe de novo; o resto do que você escolheu continua como está.` / `2 linhas precisam da sua decisão: os lançamentos já existem na outra conta. Decida cada uma e importe de novo; …` |
+| No aviso, um botão `quiet` por linha | `Ir para Pagamento recebido, 10/09, R$ 450,00` — foca a decisão da linha e a centraliza |
+| Na linha, `existing_transfer` | `Em Nubank já existe um pagamento ou transferência de R$ 450,00 em 10/09. Se é o mesmo, não importe esta linha.` |
+| Na linha, `existing_transaction` | `Em Nubank já existe um lançamento sem par de R$ 450,00 em 10/09. Se é o mesmo, importe esta linha como crédito do cartão e depois use Reprocessar transferências, que junta os dois pela palavra-chave da conta. Ou não importe.` (fora da fatura: `como despesa comum` / `como receita comum`) |
+| Erro do `Select` de decisão | `Já registrado. Escolha o que fazer.` |
+| Opções que mudam | `existing_transfer`: `Não importar (já está registrado)` · `existing_transaction`: `Importar como crédito do cartão, para juntar depois` · sempre, no fim: `Registrar mesmo assim (são dois pagamentos)` (entre contas: `são duas transferências`) |
+| Depois de `Registrar mesmo assim` | a evidência fica, terminando em `Esta linha será registrada mesmo assim.`; o erro sai |
+| Recusa sem linha reconhecível | `Nada foi importado: um dos registros já existe na outra conta. Confira as linhas que você mandou registrar.` |
+
+- Nada é escolhido sozinho: a opção que a pessoa tinha continua selecionada, com o erro. A recomendada
+  é a que o texto da linha indica, não uma pré-seleção.
+- Trocar a ação ou a conta apaga a liberação e a evidência daquela linha. Quem julga de novo é o
+  servidor, no próximo envio; a tela não bloqueia reenviar sem decidir, porque o lançamento que
+  barrava pode ter sido excluído em outra aba.
+- Uma segunda recusa troca a lista do topo pelas linhas novas. As já liberadas continuam liberadas.
+- O texto do `Alert` é o retrato da recusa e não muda enquanto a pessoa decide: ele é live region, e
+  cada edição o faria ser relido inteiro. O andamento está nas linhas.
+- A evidência usa `--ink`, não `--ink-muted`, e nenhuma cor de status. As linhas barradas estão sempre
+  em blocos abertos: só `Precisam da sua decisão` e `Transferências detectadas` oferecem `transfer`.
+
+### (j) `/transferencias`, o diálogo de detecção e `/ia`
+
+**`/transferencias`** mostra só conta ↔ conta. Os dois `Select` não listam cartão. Vazio sem filtro:
+`Transferências aparecem aqui quando um Pix entre as suas contas é registrado como transferência — na
+importação, o app as detecta pelas palavras-chave das contas. Se os extratos já foram importados,
+reprocesse para reconhecer os pares.` Título e botões não mudam.
+
+**Diálogo `Reprocessar transferências`** ganha um terceiro grupo, `cardPayments`, entre os pares e os
+sem par. Coluna `Contas` = `saiu de Nubank`; proveniência como nos pares. O cartão não é nomeado, e o
+grupo só existe quando `cardPaymentsPaired > 0`.
+
+**Confirmar vale com `paired + cardPaymentsPaired > 0`.** Se o teste continuar só em `paired`, o mês
+que só tem pagamentos nunca poderá ser convertido.
+
+| Onde | Texto |
+|---|---|
+| Descrição | `Setembro de 2026 · junta receita e despesa que são o mesmo Pix entre as suas contas, e reconhece a saída que pagou a fatura do cartão. Nada é criado — só o que já existe muda de tipo.` |
+| Resumo | `3 pares viram transferência e 1 saída vira pagamento de fatura; 2 lançamentos ficam como estão.` · só pagamentos: `2 saídas viram pagamento de fatura.` · só pares: o de hoje |
+| Grupo novo | `Viram pagamento de fatura · 1` — `Continuam em Despesas, com o mesmo valor. Só passam para a linha "Pagamento de fatura".` |
+| Sem par — descrição | `A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.` |
+| Confirmar | `Converter 3 pares e 1 pagamento` · `Converter 1 pagamento` / `Converter 2 pagamentos` · só pares: o de hoje · nada: `Nada a converter` |
+| Toast | `3 transferências e 1 pagamento de fatura reconhecidos.` · `1 pagamento de fatura reconhecido.` / `2 pagamentos de fatura reconhecidos.` · só pares: o de hoje · zero: `Nada mudou — não havia nada para reconhecer.` |
+| Vazio | `Nada para reconhecer em setembro de 2026.` — descrições de hoje, trocando `Importe o extrato da outra conta` por `Importe o extrato da outra conta, ou a fatura do cartão,` |
+
+**`/ia`** é só movimentação.
+
+- A seção Reprocessar soma `cardPaymentsPaired` ao que há para fazer, pelo mesmo motivo acima. A
+  frase da prévia e a do resultado ganham o segmento `1 pagamento de fatura` / `2 pagamentos de
+  fatura`, só quando maior que zero; na tabela, ele é a segunda linha da célula `Pares`
+  (`--text-13`, `--ink-muted`). A frase de progresso: `Julho: 1 par e 1 pagamento de fatura.`
+- Terceira linha do aviso de Exportar: `Não vão: compras no cartão de crédito, saldos, instituição,
+  agência e número de conta, seu nome e e-mail de cadastro, nem identificador de lançamento.` Só entra
+  no ar depois de conferida contra o `aiprompt` de T4c, pela regra da spec 0010 (e): a lista do que
+  não sai é escrita a partir do código.
+
+### (k) Acessibilidade
+
+- **Foco**: `<h1>` na entrada das duas rotas novas (`useFocoNoTitulo`); mês e filtro não mexem no
+  foco. Diálogos devolvem o foco a quem os abriu, com a exceção da linha excluída, descrita em (c).
+- **Anúncios**: nenhuma live region nova além do `role="status"` da paginação de `/cartao/compras`.
+  Resumo e créditos não são live region: o mês já é anunciado pelo `MonthNavigator`.
+- **Nomes**: todo link e botão repetido em linha leva `aria-label` com a categoria ou a compra. A
+  tabela é a fonte, e a rosca continua `aria-hidden`.
+- **Contraste** (calculado sobre os hex deste documento, claro / escuro): `--ink-muted` sobre
+  `--surface` 5,59 / 6,09 e sobre `--surface-sunken` 4,82 / 6,42; `--accent` sobre `--surface-sunken`
+  (o link da faixa de `/cartao`) 6,47 / 6,16; `--expense` sobre `--surface` 6,54 / 5,60. Tudo AA.
+- **`grayscale(1)`**: `Pagamento de fatura` é palavra na linha, no filtro e no relatório; o crédito é
+  palavra na linha separada. Nada depende de cor.
+
+### Checklist — spec 0011 (aplicar com a tela pronta)
+
+1. Fora de `/cartao*`, `/contas` e `/importar`: nenhum nome de cartão em lista, filtro ou diálogo, e
+   nenhuma opção de crédito ou débito.
+2. A barra do celular tem **sete** células a 360 e a 375 px, com rótulos; `Categorias` e `IA` estão no
+   `UserMenu`.
+3. `/cartao/compras` mantém `Cartão` ativo na navegação.
+4. `Créditos no cartão` está fora da `<table>`, neutro, e o total do relatório não muda com ele.
+5. Pagamento de fatura e `Sem categoria` no mesmo mês: duas linhas, dois nomes, dois links, e só a
+   segunda usa `--chart-pending`.
+6. O pagamento é vermelho com sinal em `/lancamentos`, entra no subtotal do dia e não abre o editor.
+7. `/contas` tem um total só, `Total das contas`, e a seção de cartões não tem `<tfoot>`.
+8. `/importar` nunca mostra conta e cartão no mesmo `<select>`; depois de uma fatura, o botão leva a
+   `/cartao/compras`.
+9. Mês só com pagamentos a parear: o botão do diálogo está habilitado.
+10. "contado duas vezes" não aparece em nenhum texto sobre pagamento de fatura.
+11. Nenhum cartão visual (retângulo com número, chip ou bandeira), nenhuma cor de banco, nenhum
+    "limite disponível": a tela responde em que se gastou, e só.

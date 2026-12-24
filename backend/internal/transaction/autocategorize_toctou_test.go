@@ -51,6 +51,7 @@ func ambienteComInterferencia(t *testing.T, antes func(*ambiente)) (*ambiente, *
 
 	repo := novoRepo()
 	contas := novasContas()
+	repo.contas = contas
 	categorias := novasCategorias()
 	faturas := novasFaturas()
 	auditor := &auditorFake{}

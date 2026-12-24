@@ -115,6 +115,23 @@ export function rotuloVisivelDaInstituicao(instituicao: Institution): string | u
   return instituicao === 'other' ? undefined : ROTULO_DA_INSTITUICAO[instituicao]
 }
 
+/** `true` na conta de cartão de crédito — o tipo decide o **lado** dela (spec
+ *  0011): cartão de um lado, todo o resto é movimentação. */
+export function ehCartao(conta: Pick<Account, 'kind'>): boolean {
+  return conta.kind === 'credit_card'
+}
+
+/** Só as contas de movimentação, na ordem recebida. É o que os filtros de
+ *  `/lancamentos` e `/transferencias` oferecem: ali conta de cartão é 404. */
+export function contasDeMovimentacao(contas: readonly Account[]): Account[] {
+  return contas.filter((conta) => !ehCartao(conta))
+}
+
+/** Só os cartões de crédito, na ordem recebida. */
+export function cartoesDeCredito(contas: readonly Account[]): Account[] {
+  return contas.filter(ehCartao)
+}
+
 /** Opções do seletor de conta, agrupadas por instituição.
  *
  *  O agrupamento não é enfeite: quem tem conta corrente e cartão no mesmo banco

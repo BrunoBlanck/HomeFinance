@@ -14,6 +14,7 @@ import { dataCurta, mesDaDataCivil } from '@/lib/civil'
 import { isCategoriaRecusada, messageForError } from '@/lib/errors'
 import { uuidValido } from '@/lib/id'
 import { valorComSinal } from '@/lib/kind'
+import { formatarDinheiro } from '@/lib/money'
 import type { TransferenciaPendente } from '@/lib/navigation'
 import {
   confirmarImportacao,
@@ -24,7 +25,7 @@ import { BlocoDecisao } from '../components/BlocoDecisao'
 import { BlocoForaDetails } from '../components/BlocoForaDetails'
 import { BlocoProntas } from '../components/BlocoProntas'
 import { BlocoTransferencias } from '../components/BlocoTransferencias'
-import type { ContextoDaRevisao } from '../components/CelulasDaRevisao'
+import { type ContextoDaRevisao, idDoSelectDeDecisao } from '../components/CelulasDaRevisao'
 import { erroDaFatura, FaturaFields } from '../components/FaturaFields'
 import { ImportStepper } from '../components/ImportStepper'
 import {
@@ -40,6 +41,13 @@ import {
   transferenciasIncompletas,
 } from '../decisoes'
 import { BLOCO_DO_STATUS } from '../lexico'
+import {
+  ehRegistroRepetido,
+  juntarBarradas,
+  type LinhasBarradas,
+  lerBarradas,
+  MSG_REPETIDO_SEM_LINHA,
+} from '../registroRepetido'
 import styles from './ImportReviewScreen.module.css'
 
 /** Teto de decisões do contrato. Existe para o corpo caber no limite de 1 MiB:
@@ -95,6 +103,11 @@ export function ImportReviewScreen() {
   const [cobrandoDestino, setCobrandoDestino] = useState(false)
   const [cancelando, setCancelando] = useState(false)
   const [colidiu, setColidiu] = useState(false)
+  // O aviso do topo é o retrato da última recusa e não muda enquanto a pessoa
+  // decide: ele é uma live region, e cada edição o faria ser relido inteiro. O
+  // que falta decidir está em cada linha, em `barradas`.
+  const [recusadas, setRecusadas] = useState<readonly string[]>([])
+  const [barradas, setBarradas] = useState<LinhasBarradas>({})
 
   const idValido = uuidValido(importId)
   const revisao = useInfiniteQuery({
@@ -176,10 +189,14 @@ export function ImportReviewScreen() {
       acaoEfetiva(linha, escolhas) === 'import' && categoriaEfetiva(linha, escolhas) === null,
   ).length
 
-  const faturaIgnorada = acharFaturaIgnorada(linhas, escolhas, {
-    id: lote?.accountId ?? '',
-    nome: contaDoLote?.name ?? 'conta do lote',
-  })
+  // Só no EXTRATO. Na fatura, deixar a linha de fora é o certo sempre que o
+  // extrato já registrou o pagamento, e o aviso seria alarme falso.
+  const faturaIgnorada = ehFatura
+    ? undefined
+    : acharFaturaIgnorada(linhas, escolhas, {
+        id: lote?.accountId ?? '',
+        nome: contaDoLote?.name ?? 'conta do lote',
+      })
 
   const confirmar = useMutation({
     mutationFn: () => {
@@ -229,6 +246,19 @@ export function ImportReviewScreen() {
       })
     },
     onError: (error) => {
+      // Nada foi gravado e o lote continua vivo (spec 0011 §15). As escolhas
+      // ficam como estão: só as linhas citadas pedem uma decisão nova.
+      if (ehRegistroRepetido(error)) {
+        const novas = lerBarradas(error.fields, linhas)
+        const ids = linhas.filter((linha) => novas[linha.id]).map((linha) => linha.id)
+        if (ids.length === 0) {
+          setErroDeEnvio(MSG_REPETIDO_SEM_LINHA)
+          return
+        }
+        setBarradas((anteriores) => juntarBarradas(anteriores, novas, escolhas))
+        setRecusadas(ids)
+        return
+      }
       setErroDeEnvio(messageForError(error))
       // 422 em `fields.categoryId` (spec 0005 §13): alguma decisão (ou o
       // `defaultCategoryId`) aponta para um grupo que ganhou subcategoria
@@ -256,8 +286,19 @@ export function ImportReviewScreen() {
 
   function escolher(rowId: string, escolha: Escolha) {
     setEscolhas((anteriores) => ({ ...anteriores, [rowId]: escolha }))
+    if (!escolha.mesmoAssim) esquecerBarradas([rowId])
     setCobrandoMarcacao(false)
     setCobrandoDestino(false)
+  }
+
+  /** Trocar a ação ou a conta muda o par que o servidor recusou: a recusa não
+   *  vale mais para a linha, e é ele quem julga de novo no próximo envio. */
+  function esquecerBarradas(ids: readonly string[]) {
+    setBarradas((anteriores) => {
+      if (!ids.some((id) => anteriores[id])) return anteriores
+      const saindo = new Set(ids)
+      return Object.fromEntries(Object.entries(anteriores).filter(([id]) => !saindo.has(id)))
+    })
   }
 
   function aplicarATodas(alvo: readonly ImportRow[], acao: 'import' | 'skip') {
@@ -274,6 +315,7 @@ export function ImportReviewScreen() {
       }
       return proximas
     })
+    esquecerBarradas(alvo.map((linha) => linha.id))
   }
 
   /** "Aceitar as N transferências sugeridas": `transfer` com a contraparte
@@ -290,6 +332,11 @@ export function ImportReviewScreen() {
       }
       return proximas
     })
+    esquecerBarradas(
+      porBloco.transferencias
+        .filter((linha) => linha.status === 'transferencia_interna')
+        .map((linha) => linha.id),
+    )
     setCobrandoDestino(false)
   }
 
@@ -299,6 +346,7 @@ export function ImportReviewScreen() {
     // apaga, e ele volta se colidir de novo — remontar é o que leva o foco até
     // ele outra vez.
     setColidiu(false)
+    setRecusadas([])
 
     if (nadaMarcado(contagem)) {
       setCobrandoMarcacao(true)
@@ -355,7 +403,9 @@ export function ImportReviewScreen() {
     escolhas,
     contas: contas.data?.items ?? [],
     contaDoLoteId: lote.accountId,
+    origem: ehFatura ? 'fatura' : 'extrato',
     categorias: categorias.data,
+    barradas,
     onEscolher: escolher,
   }
   const faltandoDestino = cobrandoDestino
@@ -392,6 +442,27 @@ export function ImportReviewScreen() {
         <Alert tone="warning" title="Outra importação gravou estas linhas primeiro" autoFocus>
           Nada foi gravado por esta confirmação e o seu arquivo continua aqui. A revisão foi
           recarregada: confira o que mudou e confirme de novo.
+        </Alert>
+      ) : null}
+
+      {recusadas.length > 0 ? (
+        <Alert tone="warning" title="Nada foi importado" autoFocus>
+          <p>
+            {recusadas.length === 1
+              ? '1 linha precisa da sua decisão: o lançamento já existe na outra conta. Decida e importe de novo; o resto do que você escolheu continua como está.'
+              : `${recusadas.length} linhas precisam da sua decisão: os lançamentos já existem na outra conta. Decida cada uma e importe de novo; o resto do que você escolheu continua como está.`}
+          </p>
+          <ul className={styles.recusadas}>
+            {linhas
+              .filter((linha) => recusadas.includes(linha.id))
+              .map((linha) => (
+                <li key={linha.id}>
+                  <Button size="sm" variant="quiet" onClick={() => irParaDecisao(linha.id)}>
+                    Ir para {resumoDaLinha(linha)}
+                  </Button>
+                </li>
+              ))}
+          </ul>
         </Alert>
       ) : null}
 
@@ -444,7 +515,7 @@ export function ImportReviewScreen() {
       ) : null}
       {cobrandoDestino ? (
         <FormError id="sem-destino">
-          Escolha a conta de destino de cada linha marcada como transferência.
+          Escolha a conta ou o cartão de cada linha que você mandou registrar.
         </FormError>
       ) : null}
 
@@ -499,6 +570,21 @@ export function ImportReviewScreen() {
   )
 }
 
+/** Leva o foco ao controle da linha recusada: numa revisão de centenas de linhas,
+ *  dizer que ela existe sem levar até ela seria mandar procurar. */
+function irParaDecisao(rowId: string) {
+  const controle = document.getElementById(idDoSelectDeDecisao(rowId))
+  controle?.focus({ preventScroll: true })
+  controle?.scrollIntoView({ block: 'center' })
+}
+
+function resumoDaLinha(linha: ImportRow): string {
+  const partes = [linha.description?.trim() || `linha ${linha.lineNo} do arquivo`]
+  if (linha.occurredOn) partes.push(dataCurta(linha.occurredOn))
+  if (linha.amountCents !== null) partes.push(formatarDinheiro(linha.amountCents))
+  return partes.join(', ')
+}
+
 type LinhasPorBloco = {
   decisao: ImportRow[]
   transferencias: ImportRow[]
@@ -518,9 +604,8 @@ function separarPorBloco(linhas: readonly ImportRow[]): LinhasPorBloco {
 
 /** O pagamento de fatura que a pessoa deixou de fora, se houve.
  *
- *  Vai no state da navegação para o passo 3, que avisa a consequência: enquanto
- *  esse pagamento não for registrado como transferência, a dívida do cartão não
- *  volta a zero — o dinheiro saiu da conta e o cartão continua devendo. */
+ *  Vai no state da navegação para o passo 3, que avisa a consequência: Despesas
+ *  fica menor que o real nesse valor, e a dívida do cartão não diminui. */
 function acharFaturaIgnorada(
   linhas: readonly ImportRow[],
   escolhas: Escolhas,

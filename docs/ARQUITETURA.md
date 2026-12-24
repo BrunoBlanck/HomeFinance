@@ -331,6 +331,13 @@ frontend/src/
 
 ### ADR-031 — O painel é pacote próprio `internal/dashboard` (leitura pura), a agregação do mês entra por `GROUP BY kind, account_id`, e `investmentNetCents` é dinheiro COM SINAL (18/09/2026)
 
+> **Nota de 23/12/2026 (ADR-037).** Superado em parte. Da decisão (b), saem a conta na chave de
+> agrupamento e a interseção de cartões em Go: a consulta agrupa só por `kind` e o lado é cortado no
+> SQL. Saem também o número do gasto no cartão e a dependência `Accounts` da decisão (a). No lugar, o
+> painel mostra Despesas da movimentação, com os pagamentos de fatura. Continuam valendo o pacote de
+> leitura pura, a consulta única, o líquido de investimento com sinal (c, d), o limitador (e) e as
+> invariantes cruzadas (f).
+
 - **Contexto:** a spec 0008 (aprovada em 18/09/2026) entrega a primeira fatia da E4: a faixa de resumo do painel com três números — investimento do mês como **líquido com sinal** (aportes − resgates), receita **sem** os resgates, e gasto em cartão de crédito num número só. Era preciso decidir três coisas: onde mora o terceiro consumidor de leitura agregada do projeto (depois de `report` e `investment`), como os três números saem de **uma** consulta portátil nos quatro dialetos, e como um campo de dinheiro **negativo** convive com um contrato em que todo campo monetário declara `minimum: 0`.
 
 - **Decisão (a) — pacote próprio `internal/dashboard`, leitura pura, no molde do ADR-027(a).** O painel é consumidor de **três** domínios (lançamento, categoria e conta) e não pertence a nenhum; ele declara as interfaces de que precisa (`Ledger`, `Categories`, `Accounts`) e os repositórios existentes as satisfazem, com a consulta nova num **arquivo próprio** do `gormstore` (`dashboard_queries.go`) — o mesmo arranjo de `SumByCategory`, que é método de `TransactionRepository` e **não** está na interface `transaction.Repository`. Nenhuma escrita, nenhum `UnitOfWork`, nenhuma auditoria. Pôr as rotas em `transaction` faria aquele serviço — que já conhece conta, fatura, deduplicação, transferência e importação — aprender também a árvore de categorias e, na E4 completa, as contas fixas; pôr em `report` arrastaria `bill` para dentro do relatório; pôr em `investment` colocaria receita e cartão dentro de um pacote de investimento que, além disso, escreve. O que decide não é gosto: o `PLANOS.md` §7.4 manda o **mesmo** endpoint crescer com saldo por conta, vencimentos, top categorias e comparação com o mês anterior, e o crescimento tem de ser **aditivo** — campos novos no mesmo schema, métodos novos nas interfaces do próprio pacote, a comparação com o mês anterior como uma janela de dois meses na **mesma** chave de agregação. Uma rota, um pedido de rede, uma tela.
@@ -348,6 +355,12 @@ frontend/src/
 - **Consequências:** o painel deixa de ser placeholder sem migração, sem índice novo, sem dependência nova e sem tocar em `transaction.Repository` — o que também o deixa conviver com a E2d, que está editando aquele arquivo. O preço: um quarto pacote de leitura no backend, um campo monetário que quebra a regra do `minimum: 0` e que por isso precisa estar escrito em três lugares (contrato, ADR e lições), e a disciplina de que **todo número novo do painel nasce no servidor** — o frontend formata, nunca calcula. Reabrir o líquido para `/investimentos`, ou trazer patrimônio para o painel, exige ADR próprio.
 
 ### ADR-032 — Recorte crédito/débito em `GET /reports/by-category`: parâmetro ortogonal `accountGroup`, conta na chave de agrupamento, e "Despesas" continua sendo a soma (18/09/2026)
+
+> **Nota de 23/12/2026 (ADR-037).** Superado. Saem o `accountGroup` (a), a conta na chave e o complemento
+> em Go (b), as opções "Despesas Crédito" e "Despesas Débito" (e) e a regra de "Despesas" somar tudo:
+> agora ela é só movimentação, e o cartão tem relatório próprio. Conta órfã, que caía em débito, passa
+> a falhar fechada. Continuam valendo o `SoleQueryValue` em `month` e `kind` (c) e o schema v4 sem
+> índice novo (d).
 
 - **Contexto:** pedido do usuário em 18/09/2026 — *"mais dois filtros de natureza: 'Despesas Credito' e 'Despesas Debito' de formas isoladas, mantendo o Despesas tudo junto"*. A tela `/relatorios/categorias` (ADR-027) tinha `Despesas` e `Receitas`; o painel (ADR-031) já publica o gasto no cartão de crédito como um número. Era preciso decidir como o recorte entra no contrato sem ampliar `kind` (que o ADR-029h fixou em `income|expense`), como a consulta distingue cartão das demais contas sem pôr id de conta no SQL, e o que "débito" significa.
 
@@ -527,3 +540,57 @@ frontend/src/
   (`internal/aiprompt`, leitura pura sem `Transactor` nem `Auditor` — a garantia de que o export não
   escreve é do **compilador**, não de convenção; e `internal/aiimport`, escrita transacional). Nenhuma
   tabela nova, nenhuma coluna nova, nenhuma migração: o schema continua **v4**.
+
+### ADR-037 — Movimentação e cartão são lados separados no servidor, e pagamento de fatura é projeção de leitura (23/12/2026)
+
+- **Contexto:** as telas de movimentação misturavam compras do cartão com o dinheiro das contas, e o
+  recorte do ADR-032 só separava os dois no relatório, a pedido do cliente. O pagamento da fatura é
+  gravado como transferência (ADR-016), então, sem as compras, o gasto do cartão sumiria de Despesas.
+  Spec 0011, com início autorizado pelo usuário em 23/12/2026.
+
+- **Decisão (a) — o isolamento é do servidor.** O tipo da conta decide o lado: `credit_card` é cartão, o
+  resto é movimentação. Cada rota fixa o seu lado e nenhum parâmetro o troca. No repositório, `List`,
+  `Summary` e `ListUncategorized` recebem um `transaction.AccountScope` obrigatório, e escopo vazio é
+  erro antes do SQL; as demais leituras de um lado só têm o escopo fixo na consulta. Atravessam os dois
+  lados, por desenho: rotas por id, `/accounts`, `/imports`, `/card-statements`, saldo, deduplicação e
+  pareamento de transferências.
+
+- **Decisão (b) — pagamento de fatura é projeção de leitura.** É a perna `transfer_out` viva, em conta de
+  movimentação, cujo grupo tem um `transfer_in` vivo em conta de cartão. Soma em Despesas, e o `kind`
+  gravado não muda. Regravar a perna como `expense` quebraria o par e zeraria `paidCents`; criar uma
+  despesa ao lado do par contaria duas vezes no saldo; uma coluna envelheceria quando a conta trocasse
+  de tipo. Isso amplia o ADR-030: `kindGroup` ganha `card_payment`, contido em `expense` e fora de
+  `transfer`.
+
+- **Decisão (c) — o cartão tem rotas próprias.** `GET /card/reports/by-category`,
+  `GET /card/transactions` e `POST /card/transactions/auto-categorize`. O gasto é sempre bruto; estornos
+  e pagamentos recebidos ainda não pareados vêm à parte, em `credits`, porque não dá para distinguir uns
+  dos outros. A categorização automática usa a mesma instância de limitador da movimentação.
+
+- **Decisão (d) — o escopo é uma subconsulta em `accounts`, definida só em `gormstore/account_scope.go`.**
+  Emenda o ADR-031(b) e o ADR-032(b), que separavam o cartão em Go. A listagem paginada precisa do corte
+  antes do `LIMIT`, e manter Go nos agregados criaria duas definições de cartão. Ids de conta continuam
+  fora do SQL, e o número de parâmetros não cresce com o de contas. `household_id` vai na consulta
+  externa **e em cada subconsulta**. A perna do cartão é buscada por `EXISTS` correlacionado, porque
+  `transfer_group_id IN (...)` relê os grupos de toda a história da casa a cada consulta.
+
+- **Decisão (e) — o ADR-032 está superado.** Saem `accountGroup` e "Despesas tudo junto", isto é, a soma
+  de conta e cartão no mesmo relatório. "Despesas" passa a ser despesas da movimentação, sem aportes,
+  mais pagamentos de fatura, com o mesmo valor no painel, no relatório e em `/lancamentos`.
+
+- **Decisão (f) — conta órfã falha fechada.** Lançamento que aponta conta inexistente na casa some das
+  listas e dos totais dos dois lados; antes caía em débito, com aviso no log. Aqui o isolamento pesa mais
+  que mostrar o valor. Conta arquivada ou excluída logicamente não é órfã: o histórico fica no lado dela.
+
+- **Decisão (g) — schema v4 inalterado, nenhum índice novo.** Em SQLite, com 42 mil linhas, resumo e
+  painel ficam em 1 ms. O custo aceito está nas consultas que já varriam a casa: lista do mês de 19,8
+  para 22,6 ms, transferências de 39,1 para 57,3 ms, relatório de 164,6 para 178,5 ms. A lista só de
+  pagamentos, que é nova, leva 44,7 ms. Um índice para elas seria DDL e fica para decisão própria.
+  PostgreSQL, MySQL e SQL Server: **não executado**. Tabela completa no fim de `docs/BANCO-DE-DADOS.md`.
+
+- **Consequências:** quem esquece o escopo recebe erro, e não dados misturados. O preço:
+  - Despesas de meses passados muda, porque saem as compras do cartão e entram os pagamentos já pareados.
+  - Pagamento de fatura cujo extrato não foi importado deixa Despesas menor que o real.
+  - Trocar o tipo de uma conta leva o histórico inteiro dela para o outro lado.
+  - Rota nova que leia lançamentos tem de declarar o lado. Voltar a somar os dois lados num número só
+    exige ADR próprio.

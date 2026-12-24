@@ -35,11 +35,14 @@ export type PreviaDoMes = {
   categorizacao: AutoCategorizeResult
 }
 
-/** As prévias de todos os meses e os quatro totais somados. */
+/** As prévias de todos os meses e os cinco totais somados. */
 export type PreviaConsolidada = {
   meses: readonly PreviaDoMes[]
   /** Pares que virariam transferência. */
   pares: number
+  /** Saídas que virariam pagamento de fatura (spec 0011) — contadas à parte dos
+   *  `pares` pelo servidor, e somadas a eles só na pergunta "há o que fazer?". */
+  pagamentos: number
   /** Candidatas sem a outra perna gravada — ficam como estão. */
   semPar: number
   /** Lançamentos que receberiam categoria. */
@@ -52,27 +55,32 @@ export type PreviaConsolidada = {
  *  nada mais: nenhuma prévia é reinterpretada, nenhuma lista é cruzada. */
 export function consolidarPrevia(meses: readonly PreviaDoMes[]): PreviaConsolidada {
   let pares = 0
+  let pagamentos = 0
   let semPar = 0
   let categorizados = 0
   let semCategoria = 0
   for (const previa of meses) {
     pares += previa.transferencias.paired
+    pagamentos += previa.transferencias.cardPaymentsPaired
     semPar += previa.transferencias.unpaired
     categorizados += previa.categorizacao.categorized
     semCategoria += previa.categorizacao.unmatched
   }
-  return { meses, pares, semPar, categorizados, semCategoria }
+  return { meses, pares, pagamentos, semPar, categorizados, semCategoria }
 }
 
-/** `true` quando não há o que executar: nenhum par e nenhuma categoria a
- *  gravar. Os sem par e os sem categoria não contam — eles são justamente o
+/** `true` quando não há o que executar: nenhum par, nenhum pagamento de fatura e
+ *  nenhuma categoria a gravar. Os sem par e os sem categoria não contam — eles são justamente o
  *  que o reprocessamento **não** muda. */
-export function nadaAReprocessar(previa: Pick<PreviaConsolidada, 'pares' | 'categorizados'>) {
-  return previa.pares === 0 && previa.categorizados === 0
+export function nadaAReprocessar(
+  previa: Pick<PreviaConsolidada, 'pares' | 'pagamentos' | 'categorizados'>,
+) {
+  return previa.pares === 0 && previa.pagamentos === 0 && previa.categorizados === 0
 }
 
 /** `3 pares de transferência · 42 lançamentos categorizados · 12 seguem sem
- *  categoria.` — a frase consolidada da prévia, uma linha, `tabular-nums`.
+ *  categoria.` — a frase consolidada da prévia, uma linha, `tabular-nums`. O
+ *  pagamento de fatura entra depois dos pares, e só quando existe.
  *
  *  Zero em tudo vira a frase de "nada a reprocessar", e ela é honesta sobre
  *  os que continuam sem categoria: dizer "nem lançamento sem categoria"
@@ -90,6 +98,7 @@ export function fraseDaPrevia(previa: PreviaConsolidada): string {
   }
   const partes = [
     plural(previa.pares, '1 par de transferência', '{n} pares de transferência'),
+    ...(previa.pagamentos > 0 ? [fraseDePagamentos(previa.pagamentos)] : []),
     plural(previa.categorizados, '1 lançamento categorizado', '{n} lançamentos categorizados'),
     plural(previa.semCategoria, '1 segue sem categoria', '{n} seguem sem categoria'),
   ]
@@ -156,9 +165,16 @@ export async function conferirTudo(
 }
 
 /** Os números **das respostas de execução** — nunca os da prévia. */
-export type TotalDaExecucao = { pares: number; categorizados: number }
+export type TotalDaExecucao = { pares: number; pagamentos: number; categorizados: number }
 
-export type PassoConcluido = { indice: number; passo: Passo; quantidade: number }
+export type PassoConcluido = {
+  indice: number
+  passo: Passo
+  /** Pares convertidos ou lançamentos categorizados, conforme a etapa. */
+  quantidade: number
+  /** Pagamentos de fatura reconhecidos — sempre 0 na categorização. */
+  pagamentos: number
+}
 
 export type DesfechoDaExecucao =
   | { ok: true; total: TotalDaExecucao }
@@ -176,13 +192,17 @@ export async function executarPlano(
   chamadas: Chamadas,
   aoConcluir: (concluido: PassoConcluido) => void,
 ): Promise<DesfechoDaExecucao> {
-  const total: TotalDaExecucao = { pares: 0, categorizados: 0 }
+  const total: TotalDaExecucao = { pares: 0, pagamentos: 0, categorizados: 0 }
   for (const [indice, passo] of plano.entries()) {
     let quantidade: number
+    let pagamentos = 0
     try {
       if (passo.etapa === 'transferencias') {
-        quantidade = (await chamadas.detectar(passo.mes, false)).paired
+        const deteccao = await chamadas.detectar(passo.mes, false)
+        quantidade = deteccao.paired
+        pagamentos = deteccao.cardPaymentsPaired
         total.pares += quantidade
+        total.pagamentos += pagamentos
       } else {
         quantidade = (await chamadas.categorizar(passo.mes, false)).categorized
         total.categorizados += quantidade
@@ -190,7 +210,7 @@ export async function executarPlano(
     } catch (erro) {
       return { ok: false, indiceDaFalha: indice, erro, total }
     }
-    aoConcluir({ indice, passo, quantidade })
+    aoConcluir({ indice, passo, quantidade, pagamentos })
   }
   return { ok: true, total }
 }
@@ -252,13 +272,18 @@ export function estadosDosPassos(
 
 // ----------------------------------------------------------------- copy
 
-/** `Julho: 1 par.` · `Julho: 12 categorizados.` — a frase curta de cada
+/** `Julho: 1 par.` · `Julho: 1 par e 1 pagamento de fatura.` · `Julho: 12
+ *  categorizados.` — a frase curta de cada
  *  chamada concluída, para o `<output>` do progresso. O número é o que a
  *  resposta de execução devolveu. */
-export function fraseDoPasso(passo: Passo, quantidade: number): string {
+export function fraseDoPasso(passo: Passo, quantidade: number, pagamentos = 0): string {
   const mes = capitalizar(nomeDoMes(passo.mes))
   if (passo.etapa === 'transferencias') {
-    return `${mes}: ${plural(quantidade, '1 par', '{n} pares')}.`
+    const partes: string[] = []
+    // "0 pares" só quando é a resposta inteira: com pagamento, seria ruído.
+    if (quantidade > 0 || pagamentos === 0) partes.push(plural(quantidade, '1 par', '{n} pares'))
+    if (pagamentos > 0) partes.push(fraseDePagamentos(pagamentos))
+    return `${mes}: ${partes.join(' e ')}.`
   }
   return `${mes}: ${plural(quantidade, '1 categorizado', '{n} categorizados')}.`
 }
@@ -266,19 +291,22 @@ export function fraseDoPasso(passo: Passo, quantidade: number): string {
 /** A frase final, com os números das respostas de execução. Zero em tudo é o
  *  caso idempotente (§5.6): rodar de novo sem novidade não é falha. */
 export function fraseDoResultado(total: TotalDaExecucao): string {
-  if (total.pares === 0 && total.categorizados === 0) {
+  if (nadaAReprocessar(total)) {
     return 'Nada mudou — não havia par para reconhecer nem lançamento sem categoria.'
   }
   const partes: string[] = []
   if (total.pares > 0) {
     partes.push(plural(total.pares, '1 par de transferência', '{n} pares de transferência'))
   }
+  if (total.pagamentos > 0) partes.push(fraseDePagamentos(total.pagamentos))
   if (total.categorizados > 0) {
     partes.push(
       plural(total.categorizados, '1 lançamento categorizado', '{n} lançamentos categorizados'),
     )
   }
-  return `Reprocessado — ${partes.join(' e ')}.`
+  const ultima = partes.pop()
+  const inicio = partes.length > 0 ? `${partes.join(', ')} e ` : ''
+  return `Reprocessado — ${inicio}${ultima}.`
 }
 
 /** O que ficou feito e o que não, quando a execução parou — dito com todas as
@@ -383,7 +411,12 @@ export const PALAVRA_DO_MOTIVO: Record<TransferDetectUnpairedReason, string> = {
 /** A explicação dos sem par, uma vez, acima da lista — a mesma copy do
  *  diálogo de `/transferencias`. O sistema **nunca inventa a outra perna**. */
 export const DESCRICAO_DOS_SEM_PAR =
-  'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada em nenhuma conta da casa. Importe o extrato da outra conta e reprocesse.'
+  'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.'
+
+/** `1 pagamento de fatura` / `2 pagamentos de fatura`. */
+export function fraseDePagamentos(n: number): string {
+  return plural(n, '1 pagamento de fatura', '{n} pagamentos de fatura')
+}
 
 /** `1 par` / `3 pares` — `{n}` no plural é trocado pelo número. */
 function plural(n: number, singular: string, pluralComN: string): string {

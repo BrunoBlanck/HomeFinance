@@ -113,12 +113,24 @@ func detectarPelaAPI(t *testing.T, a *ambiente, mes string, dryRun bool) transac
 // categorizarPelaAPI roda POST /transactions/auto-categorize pela borda.
 func categorizarPelaAPI(t *testing.T, a *ambiente, mes string, dryRun bool) transaction.AutoCategorizeView {
 	t.Helper()
+	return categorizarNaRota(t, a, a.handlerLancamento().AutoCategorize, "/api/v1/transactions/auto-categorize", mes, dryRun)
+}
+
+// categorizarCartaoPelaAPI roda a rota irmã, POST
+// /card/transactions/auto-categorize.
+func categorizarCartaoPelaAPI(t *testing.T, a *ambiente, mes string, dryRun bool) transaction.AutoCategorizeView {
+	t.Helper()
+	return categorizarNaRota(t, a, a.handlerLancamento().AutoCategorizeCard, "/api/v1/card/transactions/auto-categorize", mes, dryRun)
+}
+
+func categorizarNaRota(t *testing.T, a *ambiente, rota http.HandlerFunc, caminho, mes string, dryRun bool) transaction.AutoCategorizeView {
+	t.Helper()
 	corpo := fmt.Sprintf(`{"month":%q,"dryRun":%t}`, mes, dryRun)
-	r := requisicao(t, http.MethodPost, "/api/v1/transactions/auto-categorize", strings.NewReader(corpo),
+	r := requisicao(t, http.MethodPost, caminho, strings.NewReader(corpo),
 		identidade(a.casa.ID, a.usuario.ID))
 	r.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	a.handlerLancamento().AutoCategorize(rec, r)
+	rota(rec, r)
 	require.Equal(t, http.StatusOK, rec.Code, "auto-categorize %s dryRun=%t: %s", mes, dryRun, rec.Body.String())
 	var view transaction.AutoCategorizeView
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &view))
@@ -287,7 +299,16 @@ func TestE9cReprocessamentoPreservaOsInvariantesHerdadosDasRotas(t *testing.T) {
 	rel := confirmarImportDeIA(t, a, ia, corpo)
 	require.Equal(t, 4, rel.Totals.Added, "%+v", rel)
 	require.Zero(t, rel.Totals.Rejected, "%+v", rel)
-	require.Equal(t, 9, rel.Totals.PeriodTransactions, "as 9 receitas/despesas vivas da janela, cartão incluído (é o universo da medição, não o da detecção)")
+	// 7, e não as 9 gravadas: as 2 de fora são as compras do cartão, «PIX TRELNAV
+	// CARTAO» e «GLIMPO CARTAO» — a medição só lê movimentação (spec 0011).
+	doCartao := 0
+	for _, l := range todosAntes {
+		if l.AccountID == cartao.ID {
+			doCartao++
+		}
+	}
+	require.Equal(t, 2, doCartao)
+	require.Equal(t, 7, rel.Totals.PeriodTransactions, "3 de Quorbix + 4 de Trelnav; as 2 do cartão ficam fora")
 
 	// A gravação de palavra, sozinha, NÃO mexe em lançamento nenhum (§5).
 	assert.Equal(t, todosAntes, a.lancamentosPorID(t, janela...), "palavra-chave nova não toca o que já está gravado")
@@ -304,6 +325,9 @@ func TestE9cReprocessamentoPreservaOsInvariantesHerdadosDasRotas(t *testing.T) {
 	assert.Zero(t, previaDetect[e9cMesJul].Paired+previaDetect[e9cMesJul].Unpaired)
 	assert.Zero(t, previaDetect[e9cMesSet].Paired, "a despesa de fatura não é candidata em setembro")
 	assert.Zero(t, previaDetect[e9cMesSet].Unpaired, "nem aparece como sem par")
+	for _, mes := range janela {
+		assert.Zero(t, previaDetect[mes].CardPaymentsPaired, "não há pagamento de fatura no cenário (%s)", mes)
+	}
 
 	// Antes das transferências, a categorização enxerga q1 (a perna do par)
 	// como categorizável — é a medição que a tela mostra, e é por isso que a
@@ -316,7 +340,14 @@ func TestE9cReprocessamentoPreservaOsInvariantesHerdadosDasRotas(t *testing.T) {
 	assert.Equal(t, loja.ID, previstos[q1.ID], "a perna do par TERIA categoria por «pix enviado trelnav»")
 	assert.Equal(t, loja.ID, previstos[q3.ID])
 	assert.Equal(t, int64(4), previaCategorize[e9cMesAgo].Unmatched, "t1, t2, t3, t4")
-	assert.Zero(t, previaCategorize[e9cMesSet].Categorized, "nenhuma palavra bate com as linhas do cartão")
+	// Setembro só tem as linhas do cartão, e a rota da movimentação não as lê:
+	// nem categoriza, nem conta como sem correspondência. Quem as lê é a rota
+	// irmã, e nenhuma palavra bate com elas.
+	assert.Zero(t, previaCategorize[e9cMesSet].Categorized)
+	assert.Zero(t, previaCategorize[e9cMesSet].Unmatched, "a movimentação não enxerga linha de cartão")
+	previaCartao := categorizarCartaoPelaAPI(t, a, e9cMesSet, true)
+	assert.Zero(t, previaCartao.Categorized, "nenhuma palavra bate com as linhas do cartão")
+	assert.Equal(t, int64(2), previaCartao.Unmatched, "as duas compras, no lado do cartão")
 
 	// A prévia não escreveu nada.
 	assert.Equal(t, todosAntes, a.lancamentosPorID(t, janela...), "dryRun não grava")

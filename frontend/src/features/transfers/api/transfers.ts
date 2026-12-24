@@ -2,6 +2,7 @@ import { infiniteQueryOptions } from '@tanstack/react-query'
 import { apiRequest } from '@/api/client'
 import type {
   TransferBalance,
+  TransferDetectCardPayment,
   TransferDetectItem,
   TransferDetectRequest,
   TransferDetectResult,
@@ -17,6 +18,7 @@ import type {
 
 export type {
   TransferBalance,
+  TransferDetectCardPayment,
   TransferDetectItem,
   TransferDetectRequest,
   TransferDetectResult,
@@ -83,6 +85,10 @@ export function transfersInfiniteQueryOptions(filtro: FiltroDeTransferencias) {
  *  casa e as converte num par `transfer_out`/`transfer_in`. **Nada é criado**:
  *  candidata sem a outra perna gravada fica como está e volta em
  *  `unpairedItems` com `reason: 'no_mirror'`.
+ *
+ *  O par conta → cartão vem à parte, em `cardPaymentsPaired`/`cardPayments`, e
+ *  **não** está em `paired` (spec 0011): quem pergunta "há o que converter?"
+ *  soma os dois.
  *
  *  `dryRun: true` é a PRÉVIA: `paired` é quantos pares seriam convertidos e as
  *  listas vêm preenchidas (teto de 500 cada; contagens completas). `dryRun:

@@ -303,7 +303,8 @@ func (s *Service) Get(ctx context.Context, ator Actor, accountID string) (View, 
 	return s.respostaCompleta(ctx, ator.HouseholdID, toView(*a), nil)
 }
 
-// List devolve as contas da casa e o total.
+// List devolve as contas da casa, cartões inclusive, e o total do dinheiro em
+// conta, que NÃO soma os cartões (spec 0011).
 func (s *Service) List(ctx context.Context, ator Actor, includeArchived bool) (ListView, error) {
 	rows, err := s.repo.List(ctx, ator.HouseholdID, includeArchived)
 	if err != nil {
@@ -328,10 +329,12 @@ func (s *Service) List(ctx context.Context, ator Actor, includeArchived bool) (L
 		v := comSaldo(toView(a), somas)
 		v.Keywords = palavrasDe(porDona, a.ID)
 		out.Items = append(out.Items, v)
-		// O total soma o que a lista mostra — inclusive arquivadas, quando o
-		// cliente pediu para vê-las. Somar um conjunto diferente do exibido
-		// faria a tela mostrar um total que não bate com as linhas.
-		out.TotalBalanceCents += v.BalanceCents
+		// O total soma as contas LISTADAS que não são cartão — inclusive as
+		// arquivadas, quando o cliente pediu para vê-las. A dívida do cartão não
+		// abate o dinheiro em conta: ela segue visível no saldo da própria linha.
+		if a.Kind != KindCreditCard {
+			out.TotalBalanceCents += v.BalanceCents
+		}
 	}
 	return out, nil
 }

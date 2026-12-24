@@ -9,6 +9,7 @@ const fetchMock = vi.fn()
 
 const CONTA_CORRENTE = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d55'
 const CARTAO = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d66'
+const POUPANCA = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d77'
 
 const SESSAO = {
   user: {
@@ -72,6 +73,7 @@ function lancamento(over: Record<string, unknown> = {}) {
     yearMonth: '2026-08',
     competenceMonth: '2026-08',
     transferGroupId: null,
+    cardPayment: false,
     statementId: null,
     source: 'import',
     importBatchId: null,
@@ -259,7 +261,7 @@ describe('TransactionsScreen', () => {
             id: 'tx-transf',
             kind: 'transfer_out',
             amountCents: 500_000,
-            description: 'Pix para Cartão C6',
+            description: 'Pix para Poupança',
             categoryId: null,
             categoryName: null,
             transferGroupId: 'grupo-1',
@@ -395,7 +397,7 @@ describe('TransactionsScreen', () => {
               id: 'perna-saida',
               kind: 'transfer_out',
               amountCents: 500_000,
-              description: 'Pix para Cartão C6',
+              description: 'Pix para Poupança',
               categoryId: null,
               categoryName: null,
               transferGroupId: 'grupo-1',
@@ -403,8 +405,8 @@ describe('TransactionsScreen', () => {
             lancamento({
               id: 'perna-entrada',
               kind: 'transfer_in',
-              accountId: CARTAO,
-              accountName: 'Cartão C6',
+              accountId: POUPANCA,
+              accountName: 'Poupança',
               amountCents: 500_000,
               description: 'Pagamento recebido',
               categoryId: null,
@@ -421,9 +423,9 @@ describe('TransactionsScreen', () => {
     })
     renderLancamentos()
 
-    await screen.findByText('Pix para Cartão C6')
+    await screen.findByText('Pix para Poupança')
     await userEvent.click(
-      screen.getByRole('button', { name: /Excluir Pix para Cartão C6, 31\/08\/2026/ }),
+      screen.getByRole('button', { name: /Excluir Pix para Poupança, 31\/08\/2026/ }),
     )
 
     expect(
@@ -484,7 +486,7 @@ function transferencia(over: Record<string, unknown> = {}) {
     id: 'tx-transf',
     kind: 'transfer_out',
     amountCents: 500_000,
-    description: 'Pix para Cartão C6',
+    description: 'Pix para Poupança',
     categoryId: null,
     categoryName: null,
     transferGroupId: 'grupo-1',
@@ -513,6 +515,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
     ['', null],
     ['receitas', 'income'],
     ['despesas', 'expense'],
+    ['pagamentos-de-fatura', 'card_payment'],
     ['transferencias', 'transfer'],
     ['investimentos', 'investment'],
   ])('manda o kindGroup do contrato com ?tipo=%s', async (tipo, esperado) => {
@@ -540,7 +543,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
       expect(listas().some((url) => url.includes('OR 1=1'))).toBe(false)
       expect(listas().some((url) => url.includes('script'))).toBe(false)
       // E a tela está mesmo em Tudo, não num meio-termo.
-      expect(screen.getByText('Tudo o que entrou e saiu em agosto.')).toBeInTheDocument()
+      expect(screen.getByText('Tudo o que entrou e saiu das contas em agosto.')).toBeInTheDocument()
       expect(document.title).toBe('Lançamentos · HomeFinance')
       expect(screen.getByLabelText('Tipo')).toHaveValue('')
     },
@@ -561,7 +564,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
     )
     const router = renderLancamentos('/lancamentos?mes=2026-08&tipo=transferencias&semCategoria=1')
 
-    await screen.findByText('Pix para Cartão C6')
+    await screen.findByText('Pix para Poupança')
     await screen.findByRole('button', { name: /Carregar mais/ })
 
     // Uma requisição de lista, e só.
@@ -714,7 +717,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
         'Transferência não é receita nem despesa — o dinheiro só mudou de conta dentro da casa.',
       ),
     ).toBeInTheDocument()
-    await screen.findByText('Pix para Cartão C6')
+    await screen.findByText('Pix para Poupança')
     expect(screen.queryByText('Entrou')).not.toBeInTheDocument()
     expect(screen.queryByText('Saiu')).not.toBeInTheDocument()
     expect(screen.queryByText('Resultado')).not.toBeInTheDocument()
@@ -866,7 +869,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
     const fora = screen.getByText('Fora destes números:').parentElement as HTMLElement
     expect(fora.textContent).toContain('em resgates')
     expect(fora.textContent).not.toContain('em aportes')
-    expect(screen.getByText('O que entrou em agosto.')).toBeInTheDocument()
+    expect(screen.getByText('O que entrou nas contas em agosto.')).toBeInTheDocument()
     expect(document.title).toBe('Receitas · Lançamentos · HomeFinance')
   })
 
@@ -897,7 +900,7 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
 
     // Em despesas o subtotal do dia FICA: todas as linhas do dia entram nele.
     expect(screen.getByRole('rowheader', { name: /31 de agosto/ })).toHaveTextContent('Subtotal')
-    expect(screen.getByText('O que saiu em agosto.')).toBeInTheDocument()
+    expect(screen.getByText('O que saiu das contas em agosto.')).toBeInTheDocument()
     expect(document.title).toBe('Despesas · Lançamentos · HomeFinance')
     expect(
       screen.getByRole('table', { name: 'Despesas de agosto, agrupadas por dia' }),
@@ -1124,5 +1127,319 @@ describe('TransactionsScreen — filtro de tipo (E2d)', () => {
     // E nenhuma requisição mandou a palavra da URL no lugar do valor da API.
     expect(listas().some((url) => url.includes('tipo='))).toBe(false)
     expect(listas().some((url) => url.includes('kindGroup=despesas'))).toBe(false)
+  })
+})
+
+// ------------------------------------ pagamento de fatura (spec 0011 (f))
+
+function pagamento(over: Record<string, unknown> = {}) {
+  return transferencia({
+    id: 'tx-pagto',
+    amountCents: 285_982,
+    description: 'PGTO FAT CARTAO',
+    transferGroupId: 'grupo-fatura',
+    cardPayment: true,
+    ...over,
+  })
+}
+
+describe('TransactionsScreen — só movimentação (spec 0011)', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    localStorage.clear()
+    document.title = ''
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('o pagamento é despesa: sinal, tom e subtotal do dia; a transferência segue neutra', async () => {
+    rotearApi(
+      padrao({
+        items: [
+          lancamento(),
+          pagamento(),
+          transferencia({ description: 'Pix para Poupança', amountCents: 10_000 }),
+        ],
+        nextCursor: null,
+        summary: resumo({ expenseCents: 288_882, netCents: -288_882, count: 3 }),
+      }),
+    )
+    renderLancamentos()
+
+    const linha = (await screen.findByText('PGTO FAT CARTAO')).closest('tr') as HTMLElement
+    expect(within(linha).getByText('-2.859,82').closest('[data-tone]')).toHaveAttribute(
+      'data-tone',
+      'negativo',
+    )
+    // 29,00 + 2.859,82, sem os 100,00 que só mudaram de conta — e só essa
+    // linha explica por que as visíveis não fecham com o subtotal.
+    const dia = screen.getByRole('rowheader', { name: /segunda-feira, 31 de agosto/ })
+    expect(dia).toHaveTextContent('· 1 transferência')
+    expect(within(dia).getByText('-2.888,82')).toBeInTheDocument()
+
+    const neutra = screen.getByText('Pix para Poupança').closest('tr') as HTMLElement
+    expect(within(neutra).getByText('-100,00').closest('[data-tone]')).toHaveAttribute(
+      'data-tone',
+      'neutral',
+    )
+  })
+
+  it('o pagamento diz o que é, não abre o editor e nunca é pendência', async () => {
+    rotearApi(
+      padrao({
+        items: [pagamento(), lancamento({ categoryId: null, categoryName: null })],
+        nextCursor: null,
+        summary: resumo({ count: 2, uncategorizedCount: 1 }),
+      }),
+    )
+    renderLancamentos()
+
+    const linha = (await screen.findByText('PGTO FAT CARTAO')).closest('tr') as HTMLElement
+    // Duas instâncias: a coluna e a linha secundária da tela estreita.
+    expect(within(linha).getAllByText(/Pagamento de fatura/)).toHaveLength(2)
+    expect(within(linha).queryByText(/Transferência|Sem categoria/)).not.toBeInTheDocument()
+    expect(within(linha).getAllByRole('button')).toHaveLength(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Ver esse lançamento' }))
+    await waitFor(() => expect(screen.queryByText('PGTO FAT CARTAO')).not.toBeInTheDocument())
+    expect(screen.getByText('Padaria Exemplo')).toBeInTheDocument()
+  })
+
+  it('excluir o pagamento avisa que a dívida volta, e o toast confirma', async () => {
+    let excluido = false
+    rotearApi((metodo, url) => {
+      if (metodo === 'DELETE') {
+        excluido = url.pathname.endsWith('/transactions/tx-pagto')
+        return new Response(null, { status: 204 })
+      }
+      return padrao({
+        items: excluido ? [] : [pagamento()],
+        nextCursor: null,
+        summary: resumo({ count: excluido ? 0 : 1 }),
+      })(metodo, url)
+    })
+    renderLancamentos()
+
+    await userEvent.click(await screen.findByRole('button', { name: /Excluir PGTO FAT CARTAO/ }))
+    const dialogo = await screen.findByRole('dialog', { name: 'Excluir este pagamento de fatura?' })
+    expect(dialogo).toHaveAccessibleDescription(/a dívida do cartão volta a subir R\$\s2\.859,82/)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Excluir pagamento' }))
+    expect(
+      await screen.findByText('Pagamento de fatura excluído. A dívida do cartão voltou.'),
+    ).toBeInTheDocument()
+    expect(excluido).toBe(true)
+  })
+
+  it('o filtro Tipo oferece Pagamentos de fatura logo depois de Despesas', async () => {
+    rotearApi(padrao({ items: [lancamento()], nextCursor: null, summary: resumo() }))
+    const router = renderLancamentos('/lancamentos?mes=2026-08&tipo=despesas&semCategoria=1')
+
+    const tipo = await screen.findByLabelText('Tipo')
+    expect(
+      within(tipo)
+        .getAllByRole('option')
+        .map((opcao) => opcao.textContent),
+    ).toEqual([
+      'Tudo',
+      'Receitas',
+      'Despesas',
+      'Pagamentos de fatura',
+      'Transferências',
+      'Investimentos',
+    ])
+
+    await userEvent.selectOptions(tipo, 'Pagamentos de fatura')
+    // A pendência é descartada junto: pagamento nunca tem categoria.
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        mes: '2026-08',
+        tipo: 'pagamentos-de-fatura',
+      }),
+    )
+  })
+
+  it('sob o filtro: só Saiu na faixa, sem coluna Categoria, com subtotal do dia', async () => {
+    rotearApi(
+      padrao({
+        items: [pagamento()],
+        nextCursor: null,
+        summary: resumo({ expenseCents: 285_982, netCents: -285_982, investedCents: 5_000 }),
+      }),
+    )
+    renderLancamentos('/lancamentos?mes=2026-08&tipo=pagamentos-de-fatura')
+
+    const tabela = await screen.findByRole('table', {
+      name: 'Pagamentos de fatura de agosto, agrupados por dia',
+    })
+    await screen.findByText('PGTO FAT CARTAO')
+    expect(within(tabela).queryByRole('columnheader', { name: 'Categoria' })).toBeNull()
+    expect(within(tabela).queryByText(/Pagamento de fatura$/)).toBeNull()
+    expect(screen.getByText('Subtotal do dia')).toBeInTheDocument()
+
+    expect(screen.getByText('Saiu')).toHaveTextContent('Saiu 2.859,82')
+    expect(screen.queryByText('Entrou')).not.toBeInTheDocument()
+    expect(screen.queryByText('Resultado')).not.toBeInTheDocument()
+    expect(screen.queryByText('Fora destes números:')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('O que saiu das contas para pagar a fatura do cartão em agosto.'),
+    ).toBeInTheDocument()
+    expect(document.title).toBe('Pagamentos de fatura · Lançamentos · HomeFinance')
+  })
+
+  it('o filtro Conta não oferece cartão', async () => {
+    rotearApi(padrao({ items: [lancamento()], nextCursor: null, summary: resumo() }))
+    renderLancamentos()
+
+    const conta = await screen.findByLabelText('Conta')
+    expect(await within(conta).findByRole('option', { name: 'Conta corrente' })).toBeInTheDocument()
+    expect(within(conta).getAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByText('Cartão C6')).not.toBeInTheDocument()
+  })
+
+  it('link antigo de cartão diz que a conta não existe e oferece a saída', async () => {
+    rotearApi((metodo, url) =>
+      url.searchParams.get('accountId') === CARTAO
+        ? jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'x' } })
+        : padrao({ items: [lancamento()], nextCursor: null, summary: resumo() })(metodo, url),
+    )
+    const router = renderLancamentos(`/lancamentos?mes=2026-08&conta=${CARTAO}`)
+
+    expect(await screen.findByText('Não encontramos esta conta.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Ela pode ter sido excluída ou não fazer parte desta tela.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Tentar de novo' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Mostrar todas as contas' }))
+    expect(await screen.findByText('Padaria Exemplo')).toBeInTheDocument()
+    expect(router.state.location.search).toEqual({ mes: '2026-08' })
+  })
+
+  it('com a conta conhecida, o 404 da categoria não é atribuído à conta', async () => {
+    rotearApi((metodo, url) => {
+      if (url.pathname.endsWith('/transactions')) {
+        return jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'x' } })
+      }
+      return padrao(null)(metodo, url)
+    })
+    renderLancamentos(`/lancamentos?mes=2026-08&conta=${CONTA_CORRENTE}&categoria=${CARTAO}`)
+
+    expect(await screen.findByText('Não foi possível carregar os lançamentos.')).toBeInTheDocument()
+    expect(screen.queryByText('Não encontramos esta conta.')).not.toBeInTheDocument()
+  })
+
+  it('o aviso vindo da importação diz o que falta em Despesas e como resolver', async () => {
+    rotearApi(padrao({ items: [lancamento()], nextCursor: null, summary: resumo() }))
+    const router = renderLancamentos()
+    await screen.findByText('Padaria Exemplo')
+    await router.navigate({
+      to: '/lancamentos',
+      search: { mes: '2026-08' },
+      state: {
+        novaTransferencia: {
+          valorCents: 285_982,
+          data: '2026-09-07',
+          contaOrigemId: CONTA_CORRENTE,
+          contaOrigemNome: 'Conta corrente',
+        },
+      },
+    })
+
+    expect(await screen.findByText('Falta registrar o pagamento da fatura')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Despesas está menor que o real nesse valor, e a dívida do cartão não/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/transferência para o cartão/)).not.toBeInTheDocument()
+  })
+})
+
+// --------------------------------------------- falha ao carregar mais
+
+describe('TransactionsScreen — falha ao carregar mais', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    localStorage.clear()
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  /** Três páginas; a segunda falha enquanto `estado.falhar` for verdadeiro. */
+  function paginada(estado: { falhar: boolean }, primeira: Record<string, unknown> = {}) {
+    rotearApi((metodo, url) => {
+      const cursor = url.searchParams.get('cursor')
+      if (cursor && estado.falhar) {
+        return jsonResponse(500, { error: { code: 'INTERNAL', message: 'x' } })
+      }
+      const [item, nextCursor] =
+        cursor === 'c3'
+          ? [lancamento({ id: 'tx-3', description: 'Terceira' }), null]
+          : cursor === 'c2'
+            ? [lancamento({ id: 'tx-2', description: 'Segunda', categoryId: null }), 'c3']
+            : [lancamento(primeira), 'c2']
+      return padrao({
+        items: [item],
+        nextCursor,
+        summary: resumo({ count: 3, uncategorizedCount: 1 }),
+      })(metodo, url)
+    })
+  }
+
+  it('as linhas ficam, o erro aparece no rodapé e tentar de novo recupera', async () => {
+    const estado = { falhar: true }
+    paginada(estado)
+    renderLancamentos()
+
+    await userEvent.click(await screen.findByRole('button', { name: /Carregar mais/ }))
+
+    expect(
+      await screen.findByText('Não foi possível carregar mais lançamentos.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Padaria Exemplo')).toBeInTheDocument()
+    expect(screen.queryByText('Não foi possível carregar os lançamentos.')).not.toBeInTheDocument()
+    // O botão clicado saiu: o foco vai para o que o substituiu. E nada foi
+    // carregado, então nada é anunciado como carregado.
+    const tentar = screen.getByRole('button', { name: 'Tentar de novo' })
+    await waitFor(() => expect(tentar).toHaveFocus())
+    expect(screen.queryByText(/Mais \d+ lançamento/)).not.toBeInTheDocument()
+
+    estado.falhar = false
+    await userEvent.click(tentar)
+    expect(await screen.findByText('Segunda')).toBeInTheDocument()
+    expect(screen.getByText('Padaria Exemplo')).toBeInTheDocument()
+    expect(await screen.findByText('Mais 1 lançamento carregado. 2 de 3.')).toBeInTheDocument()
+    const ultima = screen.getByRole('button', { name: /Carregar mais/ })
+    await waitFor(() => expect(ultima).toHaveFocus())
+
+    // Sem próxima página não há botão: o foco fica na contagem, no mesmo lugar,
+    // e não no <body>.
+    await userEvent.click(ultima)
+    const contagem = await screen.findByText('3 lançamentos — é tudo o que existe no filtro.')
+    await waitFor(() => expect(contagem).toHaveFocus())
+  })
+
+  it('a busca automática por pendências para na falha e oferece tentar de novo', async () => {
+    const estado = { falhar: true }
+    paginada(estado)
+    renderLancamentos('/lancamentos?mes=2026-08&semCategoria=1')
+
+    expect(
+      await screen.findByText('Não foi possível carregar mais lançamentos.'),
+    ).toBeInTheDocument()
+    // Sem a guarda, a falha dispararia a próxima tentativa, sem fim.
+    await new Promise((pronto) => setTimeout(pronto, 200))
+    expect(listas().filter((url) => url.includes('cursor='))).toHaveLength(1)
+
+    estado.falhar = false
+    await userEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }))
+    expect(await screen.findByText('Segunda')).toBeInTheDocument()
   })
 })

@@ -1,8 +1,15 @@
 import { type InfiniteData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
-import type { Category, CategoryTree, Transaction, TransactionList } from '@/api/types'
-import type { TipoDeLancamento } from '@/app/search'
+import type {
+  AutoCategorizeRequest,
+  AutoCategorizeResult,
+  Category,
+  CategoryKind,
+  CategoryTree,
+  Transaction,
+  TransactionList,
+} from '@/api/types'
 import { Alert } from '@/components/Alert/Alert'
 import { Button } from '@/components/Button/Button'
 import { CheckIcon } from '@/components/icons/CheckIcon'
@@ -10,6 +17,7 @@ import { ChevronDownIcon } from '@/components/icons/ChevronDownIcon'
 import { PlusIcon } from '@/components/icons/PlusIcon'
 import { Select } from '@/components/Select/Select'
 import { useToast } from '@/components/Toast/Toast'
+import { type AlvoDoLancamento, PALAVRAS_DO_ALVO } from '@/lib/alvo'
 import {
   categoriaPorId,
   categoriasQueryKey,
@@ -22,16 +30,11 @@ import { isCategoriaRecusada, keywordTakenOf, messageForError } from '@/lib/erro
 import { citarPalavra, MAX_PALAVRAS_CHAVE, palavrasParaAprender } from '@/lib/keywords'
 import { ehTransferencia } from '@/lib/kind'
 import { nomeDoMes } from '@/lib/month'
-import {
-  autoCategorize,
-  transactionsQueryKey,
-  updateTransactionCategory,
-} from '../api/transactions'
-import { fraseDaLinhaQueSaiu, rotuloDaLinha } from '../lexico'
+import { ehChaveDeLista, rotuloDaLinha, updateTransactionCategory } from '@/lib/transactions'
 import styles from './AtalhoDeCategoria.module.css'
 
-/** Atalho de categorização em `/lancamentos` (spec 0005 §11 e §19;
- *  docs/DESIGN.md, E2c (h)).
+/** Atalho de categorização de `/lancamentos` e de `/cartao/compras` (spec 0005
+ *  §11 e §19; spec 0011; docs/DESIGN.md, E2c (h) e spec 0011 (d)).
  *
  *  Dois pedaços, ligados pela tela através do `editandoId`:
  *
@@ -60,7 +63,8 @@ import styles from './AtalhoDeCategoria.module.css'
 
 /** `true` para a linha que tem controle de categoria na célula — ou seja,
  *  qualquer uma que não seja perna de transferência (transferência não tem
- *  categoria por desenho, ADR-016).
+ *  categoria por desenho, ADR-016). O pagamento de fatura está entre elas: o
+ *  `kind` dele é `transfer_out`, e ele também nunca tem categoria.
  *
  *  Desde a emenda §19 isto **não** é mais "está sem categoria": a linha
  *  categorizada tem o outro estado fechado do mesmo controle, e é por ele que
@@ -87,12 +91,14 @@ export type InstanciaDoAtalho = 'coluna' | 'secundaria'
 
 type BotaoProps = {
   linha: Transaction
+  /** O lado que a tela mostra: escolhe as palavras. */
+  alvo: AlvoDoLancamento
   aberto: boolean
   instancia: InstanciaDoAtalho
   onToggle: () => void
 }
 
-export function BotaoDeCategoria({ linha, aberto, instancia, onToggle }: BotaoProps) {
+export function BotaoDeCategoria({ linha, alvo, aberto, instancia, onToggle }: BotaoProps) {
   const lacuna = ehLacuna(linha)
   // O nome ausente com `categoryId` presente é o caso que o contrato permite e
   // o servidor não produz. A tela escolhe a mesma palavra que a linha
@@ -118,7 +124,7 @@ export function BotaoDeCategoria({ linha, aberto, instancia, onToggle }: BotaoPr
       // O texto visível está contido no nome (WCAG 2.5.3) e o nome diz de qual
       // linha é: dezoito botões "Sem categoria" iguais não dizem nada a quem
       // navega por lista de controles.
-      aria-label={`${texto}. ${lacuna ? 'Categorizar' : 'Trocar categoria de'} ${rotuloDaLinha(linha)}`}
+      aria-label={`${texto}. ${lacuna ? 'Categorizar' : 'Trocar categoria de'} ${rotuloDaLinha(linha, alvo)}`}
       onClick={onToggle}
     >
       {texto}
@@ -263,17 +269,28 @@ export type GravacaoConcluida = {
   atalhosAntes: readonly string[]
 }
 
+/** Quem saiu da lista: `Ele` quando a frase anterior já falou da linha, `Este
+ *  lançamento` quando ela falou de outras. */
+export type SujeitoDaSaida = 'Ele' | 'Este lançamento'
+
 type EditorProps = {
   linha: Transaction
   /** `AAAA-MM` — o mês da tela, que é o mês do reprocessamento. */
   mes: string
-  /** O filtro de tipo ativo na tela (E2d).
+  /** O lado que a tela mostra: escolhe as palavras. */
+  alvo: AlvoDoLancamento
+  /** A rota de categorização em lote DESTE lado — o passo (c) da saída com
+   *  palavra-chave. No cartão ela só alcança outras compras. */
+  autoCategorizar: (pedido: AutoCategorizeRequest) => Promise<AutoCategorizeResult>
+  /** A segunda frase do toast, quando a categoria escolhida tira a linha da
+   *  lista (E2d (g)). Devolve `''` quando a linha fica, e começa por espaço
+   *  quando há frase.
    *
-   *  Serve a UMA coisa: a segunda frase do toast, quando a categoria escolhida
-   *  tira a linha da lista. Com `tipo=despesas`, categorizar como investimento
-   *  faz a linha sumir na hora — e sumir em silêncio ensinaria, pelo susto, uma
-   *  regra que a pessoa não viu. */
-  tipo?: TipoDeLancamento | undefined
+   *  Com `tipo=despesas`, categorizar como investimento faz a linha sumir na
+   *  hora — e sumir em silêncio ensinaria, pelo susto, uma regra que a pessoa
+   *  não viu. Só a movimentação passa: no cartão o filtro é de categoria, e a
+   *  causa é evidente. */
+  fraseDeSaida?: ((natureza: CategoryKind, sujeito: SujeitoDaSaida) => string) | undefined
   /** Cancelar/Escape: a tela fecha o editor. O foco já foi devolvido ao botão
    *  da célula antes desta chamada. */
   onCancelar: () => void
@@ -314,7 +331,16 @@ type Desfecho =
   /** (a) e (b) gravaram, (c) falhou: a linha está resolvida; o mês não. */
   | { tipo: 'falha-c'; palavra: string; atualizado: Transaction }
 
-export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: EditorProps) {
+export function EditorDeCategoria({
+  linha,
+  mes,
+  alvo,
+  autoCategorizar,
+  fraseDeSaida = () => '',
+  onCancelar,
+  onGravado,
+}: EditorProps) {
+  const palavras = PALAVRAS_DO_ALVO[alvo]
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const toast = useToast()
@@ -345,7 +371,7 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
   // verbo do confirmar e o toast.
   const trocando = !ehLacuna(linha)
   const nomeDoMesAtual = nomeDoMes(mes)
-  const rotulo = rotuloDaLinha(linha)
+  const rotulo = rotuloDaLinha(linha, alvo)
   // O editor só abre em receita/despesa (`podeEditarCategoria`). O seletor é do
   // LADO DO DINHEIRO da linha, não de uma natureza só (ADR-029b): uma despesa
   // escolhe entre categorias de despesa E de investimento, e nunca vê "Salário"
@@ -436,7 +462,7 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
       // (c) No mês da tela; o servidor recalcula e só escreve onde ainda não
       // há categoria — o número que volta é o dos OUTROS (este já foi por (b)).
       try {
-        const resultado = await autoCategorize({ month: mes, dryRun: false })
+        const resultado = await autoCategorizar({ month: mes, dryRun: false })
         return {
           tipo: 'com-palavra',
           palavra: escolhida,
@@ -465,7 +491,7 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
           // filtro ativo — em Tudo, e com categoria do mesmo lado, ele é o de
           // hoje, sem acréscimo.
           toast.sucesso(
-            `${trocando ? fraseDaTroca(pedido.nomeAnterior, nome) : `Lançamento categorizado como ${nome}`}.${fraseDaLinhaQueSaiu(tipo, pedido.categoria.kind, 'Ele')}`,
+            `${trocando ? fraseDaTroca(pedido.nomeAnterior, nome) : palavras.categorizado(nome)}.${fraseDeSaida(pedido.categoria.kind, 'Ele')}`,
           )
           onGravado(concluida)
           await queryClient.invalidateQueries({ queryKey: ['transactions'] })
@@ -480,7 +506,7 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
           // muda para "Este lançamento" porque a frase anterior já falou de
           // outros lançamentos do mês.
           toast.sucesso(
-            `${daLinha}${citarPalavra(desfecho.palavra)} adicionada a ${nome} · ${fraseDosOutros(desfecho.categorizados, nomeDoMesAtual)}${fraseDaLinhaQueSaiu(tipo, pedido.categoria.kind, 'Este lançamento')}`,
+            `${daLinha}${citarPalavra(desfecho.palavra)} adicionada a ${nome} · ${palavras.outros(desfecho.categorizados, nomeDoMesAtual)}${fraseDeSaida(pedido.categoria.kind, 'Este lançamento')}`,
           )
           // Uma invalidação só, depois de (c): o destino do foco é escolhido
           // sobre a lista já refetchada.
@@ -504,14 +530,13 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
           return
         }
         case 'falha-b': {
-          // Em modo trocar a frase diz ONDE a linha ficou — "continua em
-          // Transporte" —, que é a informação que falta a quem acabou de
-          // mandar tirá-la de lá.
-          const ondeFicou = pedido.nomeAnterior
-            ? `o lançamento continua em ${pedido.nomeAnterior}`
-            : 'a categoria não foi trocada'
           toast.erro(
-            `${citarPalavra(desfecho.palavra)} adicionada a ${nome}, mas ${trocando ? ondeFicou : 'o lançamento não foi categorizado'}. Tente de novo.`,
+            palavras.falhaNaLinha({
+              palavra: desfecho.palavra,
+              nome,
+              trocando,
+              nomeAnterior: pedido.nomeAnterior,
+            }),
           )
           setGravadas((lista) => [...lista, desfecho.palavra])
           setPalavra(null)
@@ -522,12 +547,13 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
           receberLinha(queryClient, desfecho.atualizado)
           // A linha também sai da lista aqui — (b) gravou. Nenhuma linha some
           // em silêncio, nem no caminho de falha parcial.
-          const oQueFoi = trocando
-            ? `adicionada e categoria trocada para ${nome}, mas os outros do mês não foram categorizados`
-            : 'adicionada e lançamento categorizado, mas os outros do mês não foram'
-          toast.erro(
-            `${citarPalavra(desfecho.palavra)} ${oQueFoi} — use Categorizar automaticamente na faixa.${fraseDaLinhaQueSaiu(tipo, pedido.categoria.kind, 'Este lançamento')}`,
-          )
+          const falha = palavras.falhaNoMes({
+            palavra: desfecho.palavra,
+            nome,
+            trocando,
+            nomeAnterior: pedido.nomeAnterior,
+          })
+          toast.erro(`${falha}${fraseDeSaida(pedido.categoria.kind, 'Este lançamento')}`)
           onGravado(concluida)
           await queryClient.invalidateQueries({ queryKey: ['transactions'] })
           return
@@ -628,9 +654,7 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
   const lotada =
     categoria !== undefined && !escolhaEhAtual && categoria.keywords.length >= MAX_PALAVRAS_CHAVE
   const dica =
-    categoria && palavra
-      ? `${citarPalavra(palavra)} vira palavra-chave de ${categoria.name} — vale para os outros lançamentos sem categoria de ${nomeDoMesAtual} e para as próximas importações.`
-      : ''
+    categoria && palavra ? palavras.dicaDaFicha(palavra, categoria.name, nomeDoMesAtual) : ''
 
   // Um confirmar só, e o rótulo diz a saída — inclusive quando a saída é
   // nenhuma. O verbo do modo trocar é **trocar**, do botão ao toast.
@@ -796,19 +820,14 @@ export function EditorDeCategoria({ linha, mes, tipo, onCancelar, onGravado }: E
  *  em cache (qualquer mês/conta/filtro): a célula muda no mesmo frame, antes do
  *  refetch.
  *
- *  O filtro discrimina a **identidade da query**, não a presença de `pages`.
- *  `['transactions']` é um PREFIXO, e sob ele moram QUATRO formas — três delas
- *  penduradas ali de propósito, para serem invalidadas junto (ADR-027):
+ *  O filtro discrimina a **identidade da query** (`ehChaveDeLista`), não a
+ *  presença de `pages`. `['transactions']` é um PREFIXO, e sob ele moram também
+ *  o painel, os relatórios e `/investimentos`, pendurados ali de propósito para
+ *  serem invalidados junto (ADR-027). Os alvos são dois, e só eles: a lista de
+ *  `/lancamentos` e a de `/cartao/compras`.
  *
- *  1. `['transactions', {mes,contaId,tipo}]` — a lista de `/lancamentos`,
- *     `InfiniteData<TransactionList>`. **É o alvo, e o único.**
- *  2. `['transactions','dashboard',mes]` — o painel, um `DashboardSummary`.
- *  3. `['transactions','reports','by-category',…]` — o relatório por categoria.
- *  4. `['transactions','investments',mes]` — a visão de `/investimentos`
- *     (`features/investments/api/investments.ts`), que TAMBÉM é
- *     `InfiniteData<…>` e também tem `pages[].items[]`.
- *
- *  A quarta é a razão de este filtro existir. Enquanto só a linha SEM categoria
+ *  `['transactions','investments',mes]` TAMBÉM é `InfiniteData<…>` com
+ *  `pages[].items[]`, e é a razão de este filtro existir. Enquanto só a linha SEM categoria
  *  era editável, ela nunca estava no cache de `/investimentos` (`InvestmentItem`
  *  exige `categoryId`); com a emenda §19, a linha já marcada como aporte ou
  *  resgate virou editável — e está lá. Um filtro por forma trocaria o
@@ -840,32 +859,6 @@ function receberLinha(
         })),
       }
     },
-  )
-}
-
-/** O molde da chave de lista, tirado da PRÓPRIA fábrica em vez de reescrito
- *  aqui: se `transactionsQueryKey` ganhar um segmento ou trocar o filtro de
- *  lugar, o molde muda junto e o predicado continua verdadeiro. O `mes` é
- *  irrelevante — só a FORMA é lida. */
-const MOLDE_DA_LISTA = transactionsQueryKey({ mes: '' })
-
-/** `true` só para a chave de uma lista de `/lancamentos`.
- *
- *  O critério é a forma da chave: dois segmentos, e o segundo é o **objeto** de
- *  filtro. É ele que distingue das outras três — `'dashboard'`, `'investments'`
- *  e `'reports'` são strings, e nenhuma query nova sob este prefixo vira alvo
- *  por acidente sem antes imitar a fábrica.
- *
- *  Array é recusado explicitamente porque `typeof [] === 'object'`: nenhuma
- *  fábrica do projeto põe array nessa posição, e deixar a exceção implícita
- *  faria o predicado prometer "é o objeto de filtro" e aceitar outra coisa. */
-function ehChaveDeLista(chave: readonly unknown[]): boolean {
-  return (
-    chave.length === MOLDE_DA_LISTA.length &&
-    chave[0] === MOLDE_DA_LISTA[0] &&
-    typeof chave[1] === 'object' &&
-    chave[1] !== null &&
-    !Array.isArray(chave[1])
   )
 }
 
@@ -911,11 +904,4 @@ function notaDaCategoriaAtual(
     return `O grupo ${nome} tem subcategorias e não recebe lançamento. Escolha uma delas.`
   }
   return `A categoria ${nome} está arquivada e não pode ser escolhida de novo.`
-}
-
-/** O trecho do toast com o número REAL de (c) — só os outros lançamentos. */
-export function fraseDosOutros(categorizados: number, mes: string): string {
-  if (categorizados === 0) return `nenhum outro lançamento de ${mes} categorizado.`
-  if (categorizados === 1) return `mais 1 lançamento de ${mes} categorizado.`
-  return `mais ${categorizados} lançamentos de ${mes} categorizados.`
 }

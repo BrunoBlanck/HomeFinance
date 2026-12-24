@@ -48,11 +48,10 @@ const RESUMO_DO_MES: DashboardSummary = {
   month: '2026-09',
   incomeCents: 0,
   incomeCount: 0,
-  creditCardExpenseCents: 0,
-  creditCardExpenseCount: 0,
+  expenseCents: 0,
+  expenseCount: 0,
   investmentNetCents: 0,
   investmentCount: 0,
-  creditCardAccountCount: 1,
   investmentCategoryCount: 1,
 }
 
@@ -261,6 +260,14 @@ describe('UserMenu', () => {
     const ia = within(painelDoMenu()).getByRole('link', { name: 'IA' })
     expect(ia).toHaveAttribute('href', expect.stringContaining('/ia'))
     expect(ia.getAttribute('href')).toContain('mes=')
+  })
+
+  it('oferece Categorias acima de IA, com o mês da casca junto', async () => {
+    await renderMenuAberto()
+
+    const links = within(painelDoMenu()).getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual(['Categorias', 'IA'])
+    expect(links[0]?.getAttribute('href')).toMatch(/^\/categorias\?mes=/)
   })
 
   /** `popover="auto"` fecha por light dismiss e por ESC, mas **não** por clique

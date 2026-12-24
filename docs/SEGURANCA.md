@@ -54,6 +54,7 @@ Decisão do usuário (09/09/2026): **nenhuma conta existe sem e-mail verificado*
 
 - Todo dado pertence a uma **household**. O `household_id` da operação vem **sempre do token/sessão — nunca do corpo, query ou path da request**.
 - Toda query de leitura/escrita filtra por `household_id`: `WHERE id = ? AND household_id = ?`. Buscar por ID e checar depois é proibido (janela de TOCTOU e risco de esquecer).
+- Subconsulta também filtra por `household_id`: em `IN (SELECT …)` e `EXISTS (SELECT …)`, a casa entra na consulta externa **e em cada subconsulta**. Sem isso, dado de outra casa decide o que aparece nesta (ADR-037).
 - Recurso de outra casa ⇒ **404** (não 403 — não vazar existência).
 - Papéis: `owner` gerencia membros e configurações; `member` opera lançamentos. Checagem de papel no service, não no handler.
 
@@ -145,6 +146,7 @@ Registro de achados de ferramenta que foram analisados e **conscientemente aceit
 | Achado | Módulo | Análise | Situação |
 |---|---|---|---|
 | **GO-2026-5932** | `golang.org/x/crypto` | Afeta `golang.org/x/crypto/openpgp` e subpacotes. **Não usamos nenhum deles** — deste módulo o projeto importa apenas `argon2`. O `govulncheck` confirma que não é alcançável ("your code doesn't appear to call these"). Verificado em 09/09/2026 na base oficial: **não existe versão corrigida e nunca existirá** — o pacote foi declarado "unsafe by design, not maintained" pelos próprios mantenedores, que recomendam migrar para `github.com/ProtonMail/go-crypto/openpgp`. Atualizar `x/crypto` **não** zera este achado. | **Aceito.** Reavaliar apenas se o projeto passar a importar OpenPGP — e nesse caso usar o fork da ProtonMail, nunca o pacote da x/crypto. |
+| **`undici` 8.0.0–8.12.1** (alta; `npm audit`) | `undici` 8.10.2, só via `jsdom` (dependência de desenvolvimento) | Não vai para o app: entra apenas no ambiente dos testes, que não acessam a rede, e `npm audit --omit=dev` dá 0. As versões corrigidas (a partir da 8.12.2) chamam `zlib.createZstdDecompress`, que não existe no Node 22.14, e a suíte inteira deixa de iniciar. A causa real é o Node abaixo da faixa que o `jsdom` 30 exige (`^22.22.2`). Verificado em 23/12/2026, na revisão da spec 0011. | **Aceito com prazo:** vale enquanto `--omit=dev` der 0 e os testes não acessarem a rede. **Saída:** Node ≥ 22.22.2 (ou ≥ 24.15) e, em seguida, `npm audit fix`. Até lá, não rodar `npm audit fix` no Node 22.14: ele quebra os testes. |
 
 ## 9. Auditoria
 

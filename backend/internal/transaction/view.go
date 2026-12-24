@@ -18,8 +18,14 @@ import (
 // additionalProperties:false — campo a mais aqui é divergência de contrato, não
 // bônus.
 type View struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+
+	// CardPayment diz que a linha é um PAGAMENTO DE FATURA (spec 0011). O Kind
+	// continua `transfer_out`: é por este campo que a tela a apresenta como
+	// despesa sem tratá-la como pendência de categoria.
+	CardPayment bool `json:"cardPayment"`
+
 	AccountID   string `json:"accountId"`
 	AccountName string `json:"accountName"`
 
@@ -104,6 +110,7 @@ func toView(t Transaction, contas map[string]string, categorias map[string]strin
 	v := View{
 		ID:              t.ID,
 		Kind:            t.Kind,
+		CardPayment:     t.CardPayment,
 		AccountID:       t.AccountID,
 		AccountName:     contas[t.AccountID],
 		AmountCents:     t.AmountCents,

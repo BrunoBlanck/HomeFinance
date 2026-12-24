@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/dashboard"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/httpserver"
 	"github.com/brunorblanck/homefinance/backend/internal/platform/logging"
@@ -48,17 +47,18 @@ func (a *httpAmbiente) chamar(t *testing.T, casa, alvo string) *httptest.Respons
 	return rec
 }
 
-// Caminho feliz: 200 com os NOVE campos do schema DashboardSummary, nem um a
+// Caminho feliz: 200 com os OITO campos do schema DashboardSummary, nem um a
 // mais nem um a menos, e o mês devolvido como veio.
 func TestHandlerCaminhoFeliz(t *testing.T) {
 	t.Parallel()
 	a := novoHTTPAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 4, TotalCents: 535_000,
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 4, TotalCents: 535_000,
 			MarkedCount: 1, MarkedTotalCents: 35_000},
-		{Kind: transaction.KindExpense, AccountID: cartao, Count: 3, TotalCents: 280_000,
+		{Flow: transaction.KindExpense, Count: 3, TotalCents: 280_000,
 			MarkedCount: 1, MarkedTotalCents: 200_000},
+		{Flow: transaction.FlowCardPayment, Count: 1, TotalCents: 92_000},
 	}
 
 	rec := a.chamar(t, minhaCasa, "/api/v1/dashboard?month="+mes)
@@ -71,11 +71,10 @@ func TestHandlerCaminhoFeliz(t *testing.T) {
 		"month":                   mes,
 		"incomeCents":             float64(500_000),
 		"incomeCount":             float64(3),
-		"creditCardExpenseCents":  float64(80_000),
-		"creditCardExpenseCount":  float64(2),
+		"expenseCents":            float64(172_000),
+		"expenseCount":            float64(3),
 		"investmentNetCents":      float64(165_000),
 		"investmentCount":         float64(2),
-		"creditCardAccountCount":  float64(1),
 		"investmentCategoryCount": float64(2),
 	}
 	assert.Equal(t, esperado, corpo, "campo a mais ou a menos é divergência de contrato")
@@ -87,10 +86,10 @@ func TestHandlerLiquidoNegativoSaiComSinal(t *testing.T) {
 	t.Parallel()
 	a := novoHTTPAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 90_000,
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 1, TotalCents: 90_000,
 			MarkedCount: 1, MarkedTotalCents: 90_000},
-		{Kind: transaction.KindExpense, AccountID: contaCorrente, Count: 1, TotalCents: 50_000,
+		{Flow: transaction.KindExpense, Count: 1, TotalCents: 50_000,
 			MarkedCount: 1, MarkedTotalCents: 50_000},
 	}
 
@@ -108,7 +107,6 @@ func TestHandlerSemSessaoEh401(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Empty(t, a.ledger.chamadas)
 	assert.Empty(t, a.cats.chamadas)
-	assert.Empty(t, a.contas.chamadas)
 }
 
 // Mês malformado é 400 em `fields.month`, com a MESMA redação de
@@ -151,7 +149,6 @@ func TestHandlerIgnoraParametroDeCasa(t *testing.T) {
 	t.Parallel()
 	a := novoHTTPAmbiente(t)
 	a.casaComum()
-	a.conta(outraCasa, "conta-da-outra", account.KindCreditCard, false)
 
 	rec := a.chamar(t, minhaCasa, "/api/v1/dashboard?month="+mes+"&householdId="+outraCasa+"&accountId=x")
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -192,8 +189,8 @@ func TestHandlerInvarianteVioladaEh500SemNumeros(t *testing.T) {
 	t.Parallel()
 	a := novoHTTPAmbiente(t)
 	a.casaComum()
-	a.ledger.rows = []dashboard.KindAccountTotals{
-		{Kind: transaction.KindIncome, AccountID: contaCorrente, Count: 1, TotalCents: 10,
+	a.ledger.rows = []dashboard.FlowTotals{
+		{Flow: transaction.KindIncome, Count: 1, TotalCents: 10,
 			MarkedCount: 1, MarkedTotalCents: 900},
 	}
 

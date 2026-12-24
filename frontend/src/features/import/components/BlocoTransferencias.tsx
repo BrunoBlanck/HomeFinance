@@ -4,7 +4,7 @@ import { Button } from '@/components/Button/Button'
 import { type Column, DataTable, type RowGroup } from '@/components/DataTable/DataTable'
 import { Panel } from '@/components/Panel/Panel'
 import { acaoEfetiva } from '../decisoes'
-import { BLOCO_DO_STATUS, DESCRICAO_DO_GRUPO, ORDEM_DOS_STATUS, tituloDoGrupo } from '../lexico'
+import { BLOCO_DO_STATUS, descricaoDoGrupo, ORDEM_DOS_STATUS, tituloDoGrupo } from '../lexico'
 import styles from './BlocoTransferencias.module.css'
 import {
   CelulaData,
@@ -65,7 +65,7 @@ export function BlocoTransferencias({
     .map(({ status, rows }) => ({
       key: status,
       label: tituloDoGrupo(status, rows.length),
-      ...(DESCRICAO_DO_GRUPO[status] ? { description: DESCRICAO_DO_GRUPO[status] } : {}),
+      description: descricaoDoGrupo(status, contexto.origem),
       rows,
     }))
 
@@ -102,7 +102,6 @@ export function BlocoTransferencias({
           linha={linha}
           contexto={contexto}
           faltaDestino={faltandoDestino.has(linha.id)}
-          placeholderDaConta="Escolha a conta"
         />
       ),
     },
@@ -141,8 +140,9 @@ export function BlocoTransferencias({
       }
     >
       <p className={styles.apoio}>
-        A descrição bate com a palavra-chave de outra conta da casa. Registrada como transferência,
-        a linha não conta como receita nem como despesa — o dinheiro só mudou de conta.
+        A descrição bate com a palavra-chave de outra conta da casa. Entre contas, a linha não conta
+        como receita nem como despesa: o dinheiro só mudou de lugar. Quando a outra ponta é um
+        cartão, ela entra em Despesas como pagamento de fatura.
       </p>
       <DataTable
         caption="Linhas que parecem transferências entre as suas contas, agrupadas pela situação"

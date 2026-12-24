@@ -60,6 +60,7 @@ func novoAmbienteTransacional(t *testing.T, opts ...transaction.Option) *ambient
 
 	repo := novoRepo()
 	contas := novasContas()
+	repo.contas = contas
 	categorias := novasCategorias()
 	faturas := novasFaturas()
 	auditor := &auditorFake{}
@@ -638,14 +639,12 @@ func TestDetectTransfersNaoConverteDespesaLigadaAFatura(t *testing.T) {
 
 	previa, err := amb.svc.DetectTransfers(t.Context(), ator(minhaCasa), transaction.TransferDetectInput{Month: "2026-09", DryRun: true})
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, previa.Paired, "só o par do pagamento da fatura")
-	require.Len(t, previa.Items, 1)
-	assert.Equal(t, saida.ID, previa.Items[0].OutTransactionID)
-	assert.Equal(t, entrada.ID, previa.Items[0].InTransactionID)
-	for _, item := range previa.Items {
-		assert.NotEqual(t, compra.ID, item.OutTransactionID, "despesa de fatura nunca vira perna")
-		assert.NotEqual(t, compra.ID, item.InTransactionID)
-	}
+	// O par que quita cartão é contado à parte (spec 0011).
+	assert.Zero(t, previa.Paired)
+	assert.Empty(t, previa.Items)
+	assert.EqualValues(t, 1, previa.CardPaymentsPaired, "só o par do pagamento da fatura: a compra nunca vira perna")
+	require.Len(t, previa.CardPayments, 1)
+	assert.Equal(t, saida.ID, previa.CardPayments[0].TransactionID)
 	// A compra não é candidata, então também não é contada como "sem par":
 	// ela está fora do reprocessamento, não sem espelho.
 	for _, u := range previa.UnpairedItems {
@@ -657,7 +656,8 @@ func TestDetectTransfersNaoConverteDespesaLigadaAFatura(t *testing.T) {
 
 	real, err := amb.svc.DetectTransfers(t.Context(), ator(minhaCasa), transaction.TransferDetectInput{Month: "2026-09"})
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, real.Paired)
+	assert.Zero(t, real.Paired)
+	assert.EqualValues(t, 1, real.CardPaymentsPaired)
 
 	assert.Equal(t, transaction.KindExpense, amb.repo.linhas[compra.ID].Kind, "a compra do cartão continua despesa")
 	assert.Nil(t, amb.repo.linhas[compra.ID].TransferGroupID)

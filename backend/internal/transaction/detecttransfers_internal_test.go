@@ -258,7 +258,7 @@ func TestParearTransferenciasSegueAsRegrasDeContraparte(t *testing.T) {
 	for _, c := range casos {
 		t.Run(c.nome, func(t *testing.T) {
 			t.Parallel()
-			plano, errPareamento := parearTransferencias(t.Context(), c.candidatas, c.pool, ativas, c.pontuacoes)
+			plano, errPareamento := parearTransferencias(t.Context(), c.candidatas, c.pool, ativas, nil, c.pontuacoes)
 			require.NoError(t, errPareamento)
 
 			pares := make([]par, 0, len(plano.pares))
@@ -285,7 +285,7 @@ func TestParearTransferenciasSegueAsRegrasDeContraparte(t *testing.T) {
 			assert.NotNil(t, plano.unpairedItems)
 
 			// Determinístico: a mesma entrada dá sempre a mesma saída.
-			denovo, err := parearTransferencias(t.Context(), c.candidatas, c.pool, ativas, c.pontuacoes)
+			denovo, err := parearTransferencias(t.Context(), c.candidatas, c.pool, ativas, nil, c.pontuacoes)
 			require.NoError(t, err)
 			assert.Equal(t, plano, denovo)
 		})
@@ -311,7 +311,7 @@ func TestParearTransferenciasMontaOItemPelaPernaDeSaidaEPelaCandidata(t *testing
 	pontuacoes := pontua(pontua(map[string]textmatch.Match{},
 		"t-in", "B", "pix recebido", 88), "m-out", "A", "pix enviado", 100)
 
-	plano, errPareamento := parearTransferencias(t.Context(), candidatas, pool, ativas, pontuacoes)
+	plano, errPareamento := parearTransferencias(t.Context(), candidatas, pool, ativas, nil, pontuacoes)
 	require.NoError(t, errPareamento)
 	require.Len(t, plano.items, 1)
 	item := plano.items[0]
@@ -346,7 +346,7 @@ func TestParearTransferenciasDesempataDeFormaDeterministica(t *testing.T) {
 			linha("m-longe", "B", KindIncome, 100_00, 13, "ted de nubank"),
 		}
 		p := pontua(map[string]textmatch.Match{"t1": pontuacoes["t1"]}, "m-longe", "A", "nubank", 100)
-		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, p)
+		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, nil, p)
 		require.NoError(t, errPareamento)
 		require.Len(t, plano.pares, 1)
 		assert.Equal(t, "m-longe", plano.pares[0].inID)
@@ -360,7 +360,7 @@ func TestParearTransferenciasDesempataDeFormaDeterministica(t *testing.T) {
 			linha("m-11", "B", KindIncome, 100_00, 11, "x"),
 			linha("m-09", "B", KindIncome, 100_00, 9, "x"),
 		}
-		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, pontuacoes)
+		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, nil, pontuacoes)
 		require.NoError(t, errPareamento)
 		require.Len(t, plano.pares, 1)
 		assert.Equal(t, "m-09", plano.pares[0].inID, "1 dia antes ganha de 1 dia depois pelo occurred_on menor")
@@ -373,7 +373,7 @@ func TestParearTransferenciasDesempataDeFormaDeterministica(t *testing.T) {
 			linha("m-b", "B", KindIncome, 100_00, 10, "x"),
 			linha("m-a", "B", KindIncome, 100_00, 10, "x"),
 		}
-		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, pontuacoes)
+		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{t1}, pool, ativas, nil, pontuacoes)
 		require.NoError(t, errPareamento)
 		require.Len(t, plano.pares, 1)
 		assert.Equal(t, "m-a", plano.pares[0].inID)
@@ -400,7 +400,7 @@ func TestParearTransferenciasListasParamNoTetoMasContagensSaoCompletas(t *testin
 		pontua(pontuacoes, sem.ID, "B", "c6", 100)
 	}
 
-	plano, errPareamento := parearTransferencias(t.Context(), candidatas, pool, ativas, pontuacoes)
+	plano, errPareamento := parearTransferencias(t.Context(), candidatas, pool, ativas, nil, pontuacoes)
 	require.NoError(t, errPareamento)
 	assert.Len(t, plano.pares, total, "todos os pares são convertidos, além do teto da lista")
 	assert.EqualValues(t, total, plano.unpaired)
@@ -411,7 +411,7 @@ func TestParearTransferenciasListasParamNoTetoMasContagensSaoCompletas(t *testin
 func TestParearTransferenciasComEntradasVaziasDevolveListasVaziasNaoNulas(t *testing.T) {
 	t.Parallel()
 
-	plano, errPareamento := parearTransferencias(t.Context(), nil, nil, nil, nil)
+	plano, errPareamento := parearTransferencias(t.Context(), nil, nil, nil, nil, nil)
 	require.NoError(t, errPareamento)
 	assert.NotNil(t, plano.items)
 	assert.NotNil(t, plano.unpairedItems)
@@ -494,7 +494,7 @@ func TestRegressaoA1LinhaPareadaNuncaAparaceComoSemPar(t *testing.T) {
 		"t2": {OwnerID: "A", Keyword: "nubank", Score: 100},
 	}
 
-	plano, err := parearTransferencias(t.Context(), candidatas, candidatas, ativas, pontuacoes)
+	plano, err := parearTransferencias(t.Context(), candidatas, candidatas, ativas, nil, pontuacoes)
 	require.NoError(t, err)
 	invariantesDisjuntas(t, plano, candidatas)
 
@@ -524,7 +524,7 @@ func TestRegressaoA1ContagensNaoSeSobrepoemComRegraAssimetrica(t *testing.T) {
 		"t3": {OwnerID: "B", Keyword: "c6", Score: 100},
 	}
 
-	plano, err := parearTransferencias(t.Context(), candidatas, candidatas, ativas, pontuacoes)
+	plano, err := parearTransferencias(t.Context(), candidatas, candidatas, ativas, nil, pontuacoes)
 	require.NoError(t, err)
 	invariantesDisjuntas(t, plano, candidatas)
 
@@ -554,7 +554,7 @@ func TestRegressaoA2PareamentoParaComContextoCancelado(t *testing.T) {
 	ctx, cancelar := context.WithCancel(t.Context())
 	cancelar()
 
-	plano, err := parearTransferencias(ctx, candidatas, candidatas, ativas, pontuacoes)
+	plano, err := parearTransferencias(ctx, candidatas, candidatas, ativas, nil, pontuacoes)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, plano, "interrompido não devolve plano pela metade")
 }
@@ -583,7 +583,7 @@ func TestRegressaoA2PareamentoRecusaAcimaDoTetoDeComparacoes(t *testing.T) {
 		pontua(pontuacoes, c.ID, "C", "inter", 100)
 	}
 
-	plano, err := parearTransferencias(t.Context(), candidatas, pool, ativas, pontuacoes)
+	plano, err := parearTransferencias(t.Context(), candidatas, pool, ativas, nil, pontuacoes)
 	require.ErrorIs(t, err, ErrTooManyTransferCandidates)
 	assert.True(t, IsValidationError(err), "o teto é 422, não 500")
 	assert.Nil(t, plano, "acima do teto não existe resultado parcial")
@@ -617,7 +617,7 @@ func TestRegressaoA2IndicePorDiaMantemOCasoRealistaBaratoEExato(t *testing.T) {
 		pontua(pontuacoes, c.ID, "B", "c6", 100)
 	}
 
-	plano, err := parearTransferencias(t.Context(), candidatas, pool, ativas, pontuacoes)
+	plano, err := parearTransferencias(t.Context(), candidatas, pool, ativas, nil, pontuacoes)
 	require.NoError(t, err, "o caso realista não pode esbarrar no teto")
 	invariantesDisjuntas(t, plano, candidatas)
 	assert.Len(t, plano.pares, total, "cada despesa achou a receita do seu dia")
@@ -655,7 +655,7 @@ func BenchmarkPareamentoRealista(b *testing.B) {
 
 	b.ResetTimer()
 	for range b.N {
-		if _, err := parearTransferencias(context.Background(), candidatas, pool, ativas, pontuacoes); err != nil {
+		if _, err := parearTransferencias(context.Background(), candidatas, pool, ativas, nil, pontuacoes); err != nil {
 			b.Fatalf("o mês realista não pode esbarrar em teto: %v", err)
 		}
 	}
@@ -691,7 +691,7 @@ func BenchmarkPareamentoPiorCaso(b *testing.B) {
 
 			b.ResetTimer()
 			for range b.N {
-				_, _ = parearTransferencias(context.Background(), candidatas, pool, ativas, pontuacoes)
+				_, _ = parearTransferencias(context.Background(), candidatas, pool, ativas, nil, pontuacoes)
 			}
 		})
 	}
@@ -729,4 +729,61 @@ func TestRegressaoA5ConversaoTravaNaMesmaOrdemIndependenteDaLeitura(t *testing.T
 	// ordem de leitura que a tela mostra.
 	assert.Equal(t, "t-90", pares[0].outID)
 	assert.Equal(t, "t-50", pares[1].outID)
+}
+
+// Spec 0011 §3: compra no cartão nunca vira transfer_out, nem que o repositório
+// deixe de filtrá-la. O pareamento a recusa como candidata e como espelho, e não
+// a conta como "sem par".
+func TestPareamentoRecusaCompraNoCartaoNosDoisPapeis(t *testing.T) {
+	t.Parallel()
+
+	ativas := map[string]string{"A": "Conta", "K": "Cartão"}
+	cartoes := map[string]struct{}{"K": {}}
+	compra := linha("compra", "K", KindExpense, 100_00, 10, "enviado")
+	receita := linha("receita", "A", KindIncome, 100_00, 10, "recebido")
+	pontuacoes := pontua(map[string]textmatch.Match{}, "compra", "K", "enviado", 100)
+	pontuacoes = pontua(pontuacoes, "receita", "A", "recebido", 100)
+
+	linhas := []TransferCandidateRow{compra, receita}
+	plano, err := parearTransferencias(t.Context(), linhas, linhas, ativas, cartoes, pontuacoes)
+	require.NoError(t, err)
+	assert.Empty(t, plano.pares)
+	assert.EqualValues(t, 1, plano.unpaired, "só a receita da conta")
+	require.Len(t, plano.unpairedItems, 1)
+	assert.Equal(t, "receita", plano.unpairedItems[0].ID)
+
+	// Sem `cartoes` as duas formariam par: é a recusa que o impede.
+	plano, err = parearTransferencias(t.Context(), linhas, linhas, ativas, nil, pontuacoes)
+	require.NoError(t, err)
+	assert.Len(t, plano.pares, 1)
+}
+
+// A lista de pagamentos para em 500; a contagem e os pares, não. E o teto dela
+// é próprio: pagamento não ocupa vaga de `items`.
+func TestPareamentoLimitaAListaDePagamentosENaoAContagem(t *testing.T) {
+	t.Parallel()
+
+	ativas := map[string]string{"A": "Conta", "B": "Poupança", "K": "Cartão"}
+	cartoes := map[string]struct{}{"K": {}}
+	var linhas []TransferCandidateRow
+	pontuacoes := map[string]textmatch.Match{}
+	total := MaxTransferDetectListed + 3
+	for i := range total {
+		s, e := fmt.Sprintf("s%04d", i), fmt.Sprintf("e%04d", i)
+		linhas = append(linhas,
+			linha(s, "A", KindExpense, int64(1000+i), 10, "fatura"),
+			linha(e, "K", KindIncome, int64(1000+i), 10, "texto do cartao"))
+		pontuacoes = pontua(pontuacoes, s, "K", "fatura", 100)
+	}
+	linhas = append(linhas,
+		linha("zs", "A", KindExpense, 7, 20, "poupanca"), linha("ze", "B", KindIncome, 7, 20, "x"))
+	pontuacoes = pontua(pontuacoes, "zs", "B", "poupanca", 100)
+
+	plano, err := parearTransferencias(t.Context(), linhas, linhas, ativas, cartoes, pontuacoes)
+	require.NoError(t, err)
+	assert.Len(t, plano.pares, total+1)
+	assert.EqualValues(t, total, plano.pagos)
+	assert.Len(t, plano.cardPayments, MaxTransferDetectListed)
+	assert.EqualValues(t, 1, plano.paired)
+	assert.Len(t, plano.items, 1)
 }

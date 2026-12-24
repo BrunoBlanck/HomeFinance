@@ -44,11 +44,24 @@
     max-inline-size: 62rem;
   }
 
-  .filtros {
+  .acoesDoTopo {
     display: flex;
-    justify-content: flex-end;
-    padding: var(--space-3) var(--space-4);
-    border-block-end: 1px solid var(--border);
+    align-items: center;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+  }
+
+  /* Rótulo de seção, um degrau abaixo do <h1> — o mesmo do resumo do painel. */
+  .tituloDaSecao {
+    padding: var(--space-4) var(--space-4) 0;
+    font-family: var(--font-ui);
+    font-size: var(--text-13);
+    font-weight: 600;
+    color: var(--ink-muted);
+
+    @media (max-width: 40rem) {
+      padding: var(--space-3) var(--space-3) 0;
+    }
   }
 
   .alternador {

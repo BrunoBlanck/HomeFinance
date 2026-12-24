@@ -47,19 +47,19 @@ var ErrRepeatedQueryParam = errors.New("parâmetro de query repetido")
 //
 // # Onde ele JÁ é adotado, e onde AINDA NÃO
 //
-// Adotado: `kindGroup` em GET /transactions (spec 0004 §12.5.5, ADR-030),
-// `month` em GET /dashboard (spec 0008, ADR-031) e os TRÊS parâmetros de
-// GET /reports/by-category — `month`, `kind` e `accountGroup` (ADR-032), cada
+// Adotado em TODOS os parâmetros de GET /transactions, GET /transfers,
+// GET /card/transactions, GET /reports/by-category,
+// GET /card/reports/by-category, GET /dashboard e GET /ai/export-prompt, cada
 // um com a sua redação própria de "informe uma única vez".
 //
 // ⚠️ AINDA NÃO ADOTADO, e isto é DÍVIDA CONHECIDA, não descuido:
-// **`accountId`**, **`limit`** e **`cursor`** continuam lidos com
-// `url.Values.Get` e, portanto, continuam com a ambiguidade descrita acima —
-// o mesmo valendo para as rotas de `/transfers`, `/card-statements` e
-// `/investments`. A correção pendente é adotar este helper neles; ela está no
+// `/card-statements` e `/investments` continuam lendo `month`, `accountId`,
+// `limit` e `cursor` com `url.Values.Get` e, portanto, com a ambiguidade
+// descrita acima. O mesmo vale para `includeArchived` em GET /accounts e
+// GET /categories, `kind` em GET /categories e `limit`/`cursor` em
+// GET /imports/{id}. A correção é adotar este helper neles; ela está no
 // `docs/ROADMAP.md`, Fase 6 (Acabamento), com dono (`dev-backend-go`) e
-// gatilho (a próxima entrega que tocar a borda HTTP de qualquer rota de
-// leitura).
+// gatilho (a próxima entrega que tocar a borda HTTP de qualquer uma delas).
 //
 // O mecanismo mora aqui, e não no pacote da rota, de propósito: a próxima
 // rota HERDA a regra em vez de reinventá-la, e a dívida acima fica escrita no

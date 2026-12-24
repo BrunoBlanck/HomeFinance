@@ -94,8 +94,8 @@ test.afterAll(async () => {
  *  Três precisões, cada uma por causa de um falso positivo real:
  *
  *  - **regex, e não string**: a busca por texto do Playwright é insensível a
- *    caixa, e `'Saiu'` casaria também a linha de apoio ("O que saiu em
- *    novembro.");
+ *    caixa, e `'Saiu'` casaria também a linha de apoio ("O que saiu das
+ *    contas em novembro.");
  *  - **ancorado no início**: o `em aportes` da 2ª linha mora num `<span>` que
  *    começa pelo número, e o `Aportes` da faixa num que começa pelo rótulo;
  *  - **restrito ao `<span>` dentro do `<p>`**: o `caption` `sr-only` da tabela
@@ -157,8 +157,8 @@ test.describe('filtro de tipo em /lancamentos', () => {
     // (100, lado da receita) — conferido contra o motor real.
 
     await page.goto('/importar')
-    await page.getByLabel('Conta de destino').selectOption({ label: CONTA })
-    await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+    await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: CONTA })
+    await page.getByLabel('Arquivo do extrato').setInputFiles({
       name: 'NU_2026-11.csv',
       mimeType: 'text/csv',
       buffer: extratoCSV(EXTRATO, '11'),
@@ -175,7 +175,7 @@ test.describe('filtro de tipo em /lancamentos', () => {
     await page.goto(`/lancamentos?mes=${MES}`)
     await expect(page.getByRole('heading', { level: 1, name: 'Lançamentos' })).toBeVisible()
     await expect(page).toHaveTitle('Lançamentos · HomeFinance')
-    await expect(page.getByText('Tudo o que entrou e saiu em novembro.')).toBeVisible()
+    await expect(page.getByText('Tudo o que entrou e saiu das contas em novembro.')).toBeVisible()
 
     // Receita já sem o resgate; despesa já sem o aporte (ADR-029e).
     await expect(itemDaFaixa(page, 'Entrou')).toContainText('5.300,00')
@@ -203,7 +203,7 @@ test.describe('filtro de tipo em /lancamentos', () => {
 
     await expect(page).toHaveURL(/tipo=despesas/)
     await expect(page).toHaveTitle('Despesas · Lançamentos · HomeFinance')
-    await expect(page.getByText('O que saiu em novembro.')).toBeVisible()
+    await expect(page.getByText('O que saiu das contas em novembro.')).toBeVisible()
     // O foco não sai do controle que a pessoa acabou de usar.
     await expect(page.getByLabel('Tipo')).toBeFocused()
 

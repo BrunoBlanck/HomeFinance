@@ -94,7 +94,7 @@ const (
 //
 // # Por que o LIMIT aqui não repete o erro que report_queries.go recusa
 //
-// O comentário de SumByCategoryAndAccount (report_queries.go:44-47) diz que
+// O comentário de SumByCategory (report_queries.go:44-47) diz que
 // "LIMIT em GROUP BY sem ORDER BY é não determinístico", e por isso lá não há
 // LIMIT. Aqui há, e as duas decisões são compatíveis por DOIS motivos, nesta
 // ordem:
@@ -127,11 +127,16 @@ const (
 // sozinho não desempata, e desempate estável é o que faz o mesmo banco gerar o
 // mesmo prompt duas vezes.
 //
+// # Só movimentação (spec 0011)
+//
+// O cartão fica fora do menu IA, e o corte é no SQL: o LIMIT conta só o que
+// interessa, e a descrição de uma compra do cartão nunca chega ao processo.
+//
 // # Guardas
 //
 // Casa vazia é a porta do BOLA. Mês vazio devolveria conjunto vazio em
 // silêncio — um prompt sem movimentação nenhuma, sem nenhum erro para avisar —,
-// a mesma lição de SumByAccountUntil e de SumByCategoryAndAccount. Janela
+// a mesma lição de SumByAccountUntil e de SumByCategory. Janela
 // acima de 3 meses e limite fora da faixa são recusados AQUI, e não só na
 // borda: o rail que protege a memória do processo não pode depender de quem
 // chama lembrar dele.
@@ -157,8 +162,13 @@ func (r *TransactionRepository) GroupByDescription(ctx context.Context, househol
 		return nil, fmt.Errorf("limite %d fora da faixa 1..%d", limit, transaction.MaxDescriptionGroupRows)
 	}
 
+	q, err := r.scopeDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("agrupando lançamentos por descrição: %w", err)
+	}
+
 	var rows []descriptionGroupRow
-	err := r.scope(ctx, householdID).
+	err = q.
 		Where("competence_month IN ?", competenceMonths).
 		Select(aiDescriptionGroupProjecao).
 		Group("description_norm").

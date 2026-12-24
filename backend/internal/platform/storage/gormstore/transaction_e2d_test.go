@@ -129,6 +129,7 @@ func TestFiltroDeTipoDespesaNaoEscondeDespesaSemCategoria(t *testing.T) {
 		c := montarCenarioDeTipos(t, s)
 
 		rows, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			KindGroup:             transaction.KindGroupExpense,
 			InvestmentCategoryIDs: c.marcadas,
@@ -147,6 +148,7 @@ func TestFiltroDeTipoDespesaNaoEscondeDespesaSemCategoria(t *testing.T) {
 		// O mesmo do lado da receita — o resgate sai, a receita sem categoria
 		// fica.
 		rows, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			KindGroup:             transaction.KindGroupIncome,
 			InvestmentCategoryIDs: c.marcadas,
@@ -171,6 +173,7 @@ func TestFiltroDeTipoTransferenciaEInvestimento(t *testing.T) {
 		c := montarCenarioDeTipos(t, s)
 
 		rows, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario,
 			KindGroup:       transaction.KindGroupTransfer,
 		})
@@ -180,6 +183,7 @@ func TestFiltroDeTipoTransferenciaEInvestimento(t *testing.T) {
 			"as duas pernas entram: o filtro é do GRUPO, não de uma perna")
 
 		rows, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			KindGroup:             transaction.KindGroupInvestment,
 			InvestmentCategoryIDs: c.marcadas,
@@ -190,7 +194,7 @@ func TestFiltroDeTipoTransferenciaEInvestimento(t *testing.T) {
 			"aporte e resgate são os dois lados do mesmo grupo (ADR-029d)")
 
 		// Sem filtro, a janela inteira continua sendo a de sempre.
-		rows, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{CompetenceMonth: mesDoCenario})
+		rows, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{Scope: transaction.ScopeLedger, CompetenceMonth: mesDoCenario})
 		require.NoError(t, err)
 		assert.Len(t, idsDe(rows), 8, "ausente = tudo")
 	})
@@ -210,6 +214,7 @@ func TestFiltroDeTipoNaoAlcancaOutraCasa(t *testing.T) {
 			transaction.KindGroupTransfer, transaction.KindGroupInvestment,
 		} {
 			rows, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+				Scope:                 transaction.ScopeLedger,
 				CompetenceMonth:       mesDoCenario,
 				KindGroup:             grupo,
 				InvestmentCategoryIDs: c.marcadas,
@@ -239,6 +244,7 @@ func TestFiltroDeTipoDesconhecidoFalhaFechadoSemTocarOBanco(t *testing.T) {
 
 		spy.ligar()
 		_, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: "tudo",
 		})
 		require.ErrorIs(t, err, transaction.ErrUnknownKindGroup)
@@ -246,6 +252,7 @@ func TestFiltroDeTipoDesconhecidoFalhaFechadoSemTocarOBanco(t *testing.T) {
 
 		spy.ligar()
 		_, err = s.transactions.Summary(ctx, c.casa, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: "kind = 'income' OR 1=1",
 		})
 		require.ErrorIs(t, err, transaction.ErrUnknownKindGroup)
@@ -273,6 +280,7 @@ func TestFiltroDeTipoInvestimentoComListaVaziaNaoTocaOBanco(t *testing.T) {
 		for _, vazio := range [][]string{nil, {}, {"", ""}} {
 			spy.ligar()
 			_, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+				Scope:                 transaction.ScopeLedger,
 				CompetenceMonth:       mesDoCenario,
 				KindGroup:             transaction.KindGroupInvestment,
 				InvestmentCategoryIDs: vazio,
@@ -282,6 +290,7 @@ func TestFiltroDeTipoInvestimentoComListaVaziaNaoTocaOBanco(t *testing.T) {
 
 			spy.ligar()
 			_, err = s.transactions.Summary(ctx, c.casa, transaction.SummaryFilter{
+				Scope:                 transaction.ScopeLedger,
 				CompetenceMonth:       mesDoCenario,
 				KindGroup:             transaction.KindGroupInvestment,
 				InvestmentCategoryIDs: vazio,
@@ -307,6 +316,7 @@ func TestFiltroDeTipoSemCategoriaMarcadaNaoEmiteNotIn(t *testing.T) {
 			t.Helper()
 			spy.ligar()
 			_, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+				Scope:                 transaction.ScopeLedger,
 				CompetenceMonth:       mesDoCenario,
 				KindGroup:             transaction.KindGroupExpense,
 				InvestmentCategoryIDs: marcadas,
@@ -328,23 +338,25 @@ func TestFiltroDeTipoSemCategoriaMarcadaNaoEmiteNotIn(t *testing.T) {
 		assert.NotContains(t, semNada.SQL, "NOT IN", "IN () nunca é emitido (ADR-029f)")
 		assert.NotContains(t, semNada.SQL, "IS NULL OR")
 		assert.Contains(t, semNada.SQL, "kind = ?")
-		// casa + mês + kind. O LIMIT vai INLINE no texto ("LIMIT 50"), e não
+		// casa + mês + kind, mais 12 do escopo e do pagamento de fatura (no
+		// predicado e na projeção). O LIMIT vai INLINE no texto ("LIMIT 50"), e não
 		// como bind var — por isso o orçamento é medido, e não deduzido da
 		// leitura do código.
-		assert.Equal(t, 3, semNada.Parametros)
+		assert.Equal(t, 15, semNada.Parametros)
 
 		// Com o conjunto de verdade, a cláusula entra — entre parênteses, sem
 		// os quais o OR se espalharia pelo WHERE inteiro e a consulta
 		// devolveria a casa toda. São DOIS pares: o de fora é do GORM (que só
 		// envolve quando há mais de uma cláusula) e o de dentro é NOSSO,
-		// escrito no texto do predicado. A asserção exige os dois: se alguém
+		// escrito no texto do predicado, em volta também do ramo do pagamento
+		// (spec 0011). A asserção exige os dois: se alguém
 		// apagar o nosso, o isolamento entre casas passa a depender de um
 		// detalhe do ORM — e é isso que este teste impede.
 		comIDs := emitido(t, c.marcadas)
 		t.Logf("SQL de kindGroup=expense COM 2 categorias marcadas: %s", comIDs.SQL)
-		assert.Contains(t, comIDs.SQL, "((category_id IS NULL OR category_id NOT IN (?,?)))",
+		assert.Contains(t, comIDs.SQL, "(((kind = ? AND (category_id IS NULL OR category_id NOT IN (?,?))) OR (kind = ? AND EXISTS (",
 			"o OR precisa estar entre parênteses NOSSOS, além dos do ORM")
-		assert.Equal(t, 5, comIDs.Parametros, "casa + mês + kind + 2 categorias")
+		assert.Equal(t, 17, comIDs.Parametros, "as 15 de sempre + 2 categorias")
 	})
 }
 
@@ -381,11 +393,13 @@ func TestFiltroDeTipoCabeNoOrcamentoDeParametros(t *testing.T) {
 
 		spy := s.espiarSQL(t)
 
-		// --- pior caso: Summary, 200 marcadas, conta ---
+		// --- pior caso: Summary, 200 no filtro, 200 marcadas, conta ---
 		spy.ligar()
 		_, err := s.transactions.Summary(ctx, c.casa, transaction.SummaryFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			AccountID:             c.conta,
+			CategoryIDs:           marcadas,
 			KindGroup:             transaction.KindGroupExpense,
 			InvestmentCategoryIDs: marcadas,
 		})
@@ -398,12 +412,13 @@ func TestFiltroDeTipoCabeNoOrcamentoDeParametros(t *testing.T) {
 			"o pior caso tem de caber no piso histórico de 999 do SQLite")
 		assert.LessOrEqual(t, resumo.Parametros, tetoMSSQL,
 			"o pior caso tem de caber nos 2100 do SQL Server")
-		assert.Equal(t, 403, resumo.Parametros,
-			"200 de marked_total + 200 de marked_cnt + casa + mês + conta")
+		assert.Equal(t, 611, resumo.Parametros,
+			"200 do filtro de categoria + 200 de marked_total + 200 de marked_cnt + casa + mês + conta + 8 da spec 0011")
 
 		// --- List, mesmo recorte, com conta E cursor ---
 		spy.ligar()
 		_, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			AccountID:             c.conta,
 			KindGroup:             transaction.KindGroupExpense,
@@ -417,18 +432,20 @@ func TestFiltroDeTipoCabeNoOrcamentoDeParametros(t *testing.T) {
 		lista := cmds[0]
 		t.Logf("PIOR CASO List (com cursor): %d parâmetros", lista.Parametros)
 		assert.LessOrEqual(t, lista.Parametros, pisoSQLite)
-		assert.Equal(t, 207, lista.Parametros,
-			"casa + mês + conta + kind + 200 do NOT IN + 3 do cursor (o LIMIT vai inline)")
+		assert.Equal(t, 219, lista.Parametros,
+			"casa + mês + conta + kind + 200 do NOT IN + 3 do cursor + 12 da spec 0011 (o LIMIT vai inline)")
 
 		// 201 categorias é ERRO ALTO, e não um comando que estoura dentro do
 		// driver em dois dialetos só.
 		demais := append(marcadas, "c-marcada-200")
 		_, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: transaction.KindGroupExpense,
 			InvestmentCategoryIDs: demais,
 		})
 		require.ErrorIs(t, err, transaction.ErrTooManyCategories)
 		_, err = s.transactions.Summary(ctx, c.casa, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: transaction.KindGroupExpense,
 			InvestmentCategoryIDs: demais,
 		})
@@ -451,6 +468,7 @@ func TestSummaryNaoRespondeAoFiltroDeTipoEEntregaAsCincoColunasPorKind(t *testin
 		c := montarCenarioDeTipos(t, s)
 
 		base := transaction.SummaryFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			InvestmentCategoryIDs: c.marcadas,
 		}
@@ -471,6 +489,7 @@ func TestSummaryNaoRespondeAoFiltroDeTipoEEntregaAsCincoColunasPorKind(t *testin
 		for _, grupo := range []string{
 			transaction.KindGroupIncome, transaction.KindGroupExpense,
 			transaction.KindGroupTransfer, transaction.KindGroupInvestment,
+			transaction.KindGroupCardPayment,
 		} {
 			f := base
 			f.KindGroup = grupo
@@ -525,6 +544,7 @@ func TestSummaryNaoRespondeAoFiltroDeTipoEEntregaAsCincoColunasPorKind(t *testin
 		// A aritmética que a T3 vai fazer fecha com o que a LISTA mostra —
 		// que é o ponto inteiro de as cinco opções saírem de uma consulta só.
 		itens, err := s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: transaction.KindGroupExpense,
 			InvestmentCategoryIDs: c.marcadas,
 		})
@@ -533,6 +553,7 @@ func TestSummaryNaoRespondeAoFiltroDeTipoEEntregaAsCincoColunasPorKind(t *testin
 			"contagem de Despesas = expense.Count - expense.MarkedCount")
 
 		itens, err = s.transactions.List(ctx, c.casa, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario, KindGroup: transaction.KindGroupInvestment,
 			InvestmentCategoryIDs: c.marcadas,
 		})
@@ -542,7 +563,7 @@ func TestSummaryNaoRespondeAoFiltroDeTipoEEntregaAsCincoColunasPorKind(t *testin
 	})
 }
 
-// O teste que TRAVA o desenho: as cinco opções emitem o MESMO comando, byte a
+// O teste que TRAVA o desenho: as seis opções emitem o MESMO comando, byte a
 // byte, com o mesmo número de parâmetros. Compara o SQL EMITIDO, não o
 // resultado — um teste de resultado passaria igual se o WHERE tivesse mudado e
 // o dado do cenário não distinguisse os casos.
@@ -558,6 +579,7 @@ func TestSummaryEmiteOMesmoSQLParaOsCincoGruposDeTipo(t *testing.T) {
 			t.Helper()
 			spy.ligar()
 			_, err := s.transactions.Summary(ctx, c.casa, transaction.SummaryFilter{
+				Scope:                 transaction.ScopeLedger,
 				CompetenceMonth:       mesDoCenario,
 				AccountID:             c.conta,
 				KindGroup:             grupo,
@@ -570,11 +592,12 @@ func TestSummaryEmiteOMesmoSQLParaOsCincoGruposDeTipo(t *testing.T) {
 		}
 
 		referencia := emitido(t, "")
-		t.Logf("SQL do Summary (idêntico nas cinco opções): %s", referencia.SQL)
+		t.Logf("SQL do Summary (idêntico nas seis opções): %s", referencia.SQL)
 
 		for _, grupo := range []string{
 			transaction.KindGroupIncome, transaction.KindGroupExpense,
 			transaction.KindGroupTransfer, transaction.KindGroupInvestment,
+			transaction.KindGroupCardPayment,
 		} {
 			cmd := emitido(t, grupo)
 			assert.Equalf(t, referencia.SQL, cmd.SQL,
@@ -582,12 +605,12 @@ func TestSummaryEmiteOMesmoSQLParaOsCincoGruposDeTipo(t *testing.T) {
 			assert.Equalf(t, referencia.Parametros, cmd.Parametros, "grupo %q", grupo)
 		}
 
-		assert.NotContains(t, referencia.SQL, "kind = ?",
-			"o resumo não filtra por kind: ele AGRUPA por kind")
+		assert.Contains(t, referencia.SQL, "competence_month = ? AND account_id = ?) AS linhas",
+			"o WHERE da janela termina nos filtros de janela: o resumo não filtra por kind, ele AGRUPA por fluxo")
 		assert.NotContains(t, referencia.SQL, "NOT IN")
 		assert.Contains(t, referencia.SQL, "marked_total")
 		assert.Contains(t, referencia.SQL, "marked_cnt")
-		assert.Contains(t, referencia.SQL, "GROUP BY `kind`")
+		assert.Contains(t, referencia.SQL, "GROUP BY `flow`")
 	})
 }
 
@@ -618,6 +641,7 @@ func TestFiltroDeTipoMantemOrdemECursor(t *testing.T) {
 		var cursor *transaction.Cursor
 		for range 5 {
 			rows, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{
+				Scope:           transaction.ScopeLedger,
 				CompetenceMonth: mesDoCenario,
 				KindGroup:       transaction.KindGroupExpense,
 				Cursor:          cursor,

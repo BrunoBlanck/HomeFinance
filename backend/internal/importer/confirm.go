@@ -76,6 +76,11 @@ type Decision struct {
 	// StatementID é a fatura que este pagamento quita, também só com
 	// ActionTransfer.
 	StatementID string
+
+	// AllowDuplicate registra o par MESMO que a conta da outra perna já tenha o
+	// lançamento (spec 0011 §15). Nulo = não veio. Presente com outra ação é
+	// 400, como CategoryID.
+	AllowDuplicate *bool
 }
 
 // ConfirmInput é o corpo do confirm.
@@ -280,6 +285,14 @@ func (s *Service) confirmar(ctx context.Context, ator Actor, lote *Batch, in Con
 		return ResultView{}, err
 	}
 
+	// O par criaria uma segunda via do que a outra conta já tem? A recusa sai
+	// como erro, e não como linha bloqueada: a transação INTEIRA volta (o status
+	// do lote e a fatura inclusive) e a pessoa decide na revisão.
+	liberadas, err := s.conferirTransferenciasJaLancadas(ctx, ator.HouseholdID, plano.transferencias)
+	if err != nil {
+		return ResultView{}, err
+	}
+
 	// Restaurar vem antes de inserir: as duas operações são independentes, e a
 	// restauração é a que tem contrapartida no índice único — se ela falhar,
 	// nada mais precisa ter sido escrito.
@@ -383,6 +396,8 @@ func (s *Service) confirmar(ctx context.Context, ator Actor, lote *Batch, in Con
 		TransfersCreated: plano.pares,
 		Linked:           plano.linkadas,
 		BlockedRows:      limitarBloqueadas(plano.bloqueadas),
+
+		duplicatesAllowed: liberadas,
 	}
 
 	outcome := &BatchOutcome{
@@ -406,6 +421,13 @@ func (s *Service) confirmar(ctx context.Context, ator Actor, lote *Batch, in Con
 	// UMA entrada de auditoria para o lote inteiro (§6.10), sem valor nenhum.
 	if err := s.registrar(ctx, ator, audit.ActionImportConfirmed, lote.ID); err != nil {
 		return ResultView{}, err
+	}
+	// A liberação tem entrada própria: sem ela, "registrei mesmo já existindo" e
+	// uma confirmação comum seriam a mesma linha no rastro.
+	if liberadas > 0 {
+		if err := s.registrar(ctx, ator, audit.ActionImportDuplicateAllowed, lote.ID); err != nil {
+			return ResultView{}, err
+		}
 	}
 	return resultado, nil
 }
@@ -443,6 +465,10 @@ type planoDeEscrita struct {
 	// apareceram. confirmar as confere antes de escrever (da casa e ativas).
 	// O teto é o de contas por casa, nunca o de linhas do arquivo.
 	contrapartes []string
+
+	// transferencias são os pares planejados e as linhas vinculadas, na ordem do
+	// arquivo — a entrada de conferirTransferenciasJaLancadas.
+	transferencias []parPlanejado
 
 	importadas  int
 	restauradas int
@@ -565,6 +591,16 @@ func (s *Service) planejar(
 				RowID:  linha.ID,
 				Reason: string(dedup.StatusTransferAlreadyRegistered),
 			})
+			if linha.SuggestedCounterpartAccountID != nil {
+				p.transferencias = append(p.transferencias, parPlanejado{
+					rowID:       linha.ID,
+					contraparte: *linha.SuggestedCounterpartAccountID,
+					sai:         !tiraDinheiro(linha.Kind),
+					amountCents: linha.AmountCents,
+					occurredOn:  linha.OccurredOn,
+					vinculada:   true,
+				})
+			}
 			p.linkadas++
 			continue
 		}
@@ -587,6 +623,15 @@ func (s *Service) planejar(
 			saida, entrada := s.pernasDaTransferencia(lote, linha, veredito, decisao, contraparte)
 			p.novas = append(p.novas, saida, entrada)
 			p.lembrarContraparte(contraparte)
+			p.transferencias = append(p.transferencias, parPlanejado{
+				rowID:       linha.ID,
+				contraparte: contraparte,
+				// A linha do arquivo tira do lote o que põe na outra conta.
+				sai:         !tiraDinheiro(linha.Kind),
+				amountCents: linha.AmountCents,
+				occurredOn:  linha.OccurredOn,
+				liberada:    decisao.AllowDuplicate != nil && *decisao.AllowDuplicate,
+			})
 			p.tentadas = append(p.tentadas, BlockedRowView{RowID: linha.ID, Reason: string(veredito.Status)})
 			p.importadas++
 			p.pares++
@@ -680,6 +725,11 @@ func (p *planoDeEscrita) canonizarContas(contaDoLote string, canonicas map[strin
 	for i := range p.novas {
 		if canonica, ok := canonicas[p.novas[i].AccountID]; ok {
 			p.novas[i].AccountID = canonica
+		}
+	}
+	for i := range p.transferencias {
+		if canonica, ok := canonicas[p.transferencias[i].contraparte]; ok {
+			p.transferencias[i].contraparte = canonica
 		}
 	}
 	for i := range p.contrapartes {
@@ -1006,6 +1056,9 @@ func indexarDecisoes(decisoes []Decision) (map[string]Decision, error) {
 		// `skip` não há o que categorizar.
 		if d.Action != ActionImport && d.CategoryID.Set {
 			return nil, ErrCategoryOnlyOnImport
+		}
+		if d.Action != ActionTransfer && d.AllowDuplicate != nil {
+			return nil, ErrAllowDuplicateOnlyOnTransfer
 		}
 
 		switch d.Action {

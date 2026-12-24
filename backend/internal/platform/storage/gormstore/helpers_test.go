@@ -335,7 +335,14 @@ type sqlSpy struct {
 	capturando bool
 }
 
+// registrar anota um comando emitido.
+//
+// DryRun é ignorado: para embutir uma SUBCONSULTA, o GORM executa os callbacks
+// dela em seco, e o que se conta aqui é comando que foi ao banco.
 func (s *sqlSpy) registrar(db *gorm.DB) {
+	if db.DryRun {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.capturando {

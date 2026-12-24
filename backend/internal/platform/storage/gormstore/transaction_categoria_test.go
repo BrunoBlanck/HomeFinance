@@ -52,6 +52,7 @@ func TestFiltroPorCategoriaRecortaListaEResumoComOMesmoConjunto(t *testing.T) {
 		conjunto := []string{grupo.ID, mercado.ID}
 
 		rows, err := s.transactions.List(ctx, minha.ID, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario,
 			CategoryIDs:     conjunto,
 		})
@@ -63,6 +64,7 @@ func TestFiltroPorCategoriaRecortaListaEResumoComOMesmoConjunto(t *testing.T) {
 		assert.NotContains(t, ids, daVizinha)
 
 		resumo, err := s.transactions.Summary(ctx, minha.ID, transaction.SummaryFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario,
 			CategoryIDs:     conjunto,
 		})
@@ -75,6 +77,7 @@ func TestFiltroPorCategoriaRecortaListaEResumoComOMesmoConjunto(t *testing.T) {
 		// repositório não depende disso): o `household_id` da consulta o
 		// deixa de fora, e a lista continua a mesma.
 		rows, err = s.transactions.List(ctx, minha.ID, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario,
 			CategoryIDs:     []string{grupo.ID, mercado.ID, alheiaCat.ID},
 		})
@@ -83,6 +86,7 @@ func TestFiltroPorCategoriaRecortaListaEResumoComOMesmoConjunto(t *testing.T) {
 
 		// Conjunto vazio é "sem filtro": o mês inteiro da casa, e só dela.
 		rows, err = s.transactions.List(ctx, minha.ID, transaction.ListFilter{
+			Scope:           transaction.ScopeLedger,
 			CompetenceMonth: mesDoCenario,
 		})
 		require.NoError(t, err)

@@ -27,7 +27,16 @@ function deteccao(
   month: string,
   parcial: Partial<TransferDetectResult> = {},
 ): TransferDetectResult {
-  return { month, paired: 0, unpaired: 0, items: [], unpairedItems: [], ...parcial }
+  return {
+    month,
+    paired: 0,
+    unpaired: 0,
+    items: [],
+    unpairedItems: [],
+    cardPaymentsPaired: 0,
+    cardPayments: [],
+    ...parcial,
+  }
 }
 
 function categorizacao(
@@ -226,7 +235,7 @@ describe('executarPlano — aceite 38', () => {
       '4:categorizacao:2026-08:10',
       '5:categorizacao:2026-09:10',
     ])
-    expect(desfecho).toEqual({ ok: true, total: { pares: 3, categorizados: 30 } })
+    expect(desfecho).toEqual({ ok: true, total: { pares: 3, pagamentos: 0, categorizados: 30 } })
   })
 
   /** A sequência é ESTRITA: a chamada seguinte só sai quando a anterior
@@ -277,7 +286,7 @@ describe('executarPlano — aceite 44: para no primeiro erro', () => {
       ok: false,
       indiceDaFalha: 4,
       erro: conflito,
-      total: { pares: 3, categorizados: 10 },
+      total: { pares: 3, pagamentos: 0, categorizados: 10 },
     })
   })
 
@@ -400,16 +409,16 @@ describe('frases do progresso e do resultado', () => {
   })
 
   it('o resultado, com os números da execução; zero em tudo é o caso idempotente', () => {
-    expect(fraseDoResultado({ pares: 3, categorizados: 40 })).toBe(
+    expect(fraseDoResultado({ pares: 3, pagamentos: 0, categorizados: 40 })).toBe(
       'Reprocessado — 3 pares de transferência e 40 lançamentos categorizados.',
     )
-    expect(fraseDoResultado({ pares: 1, categorizados: 0 })).toBe(
+    expect(fraseDoResultado({ pares: 1, pagamentos: 0, categorizados: 0 })).toBe(
       'Reprocessado — 1 par de transferência.',
     )
-    expect(fraseDoResultado({ pares: 0, categorizados: 1 })).toBe(
+    expect(fraseDoResultado({ pares: 0, pagamentos: 0, categorizados: 1 })).toBe(
       'Reprocessado — 1 lançamento categorizado.',
     )
-    expect(fraseDoResultado({ pares: 0, categorizados: 0 })).toBe(
+    expect(fraseDoResultado({ pares: 0, pagamentos: 0, categorizados: 0 })).toBe(
       'Nada mudou — não havia par para reconhecer nem lançamento sem categoria.',
     )
   })
@@ -430,5 +439,52 @@ describe('lerErro', () => {
       mensagem: 'Sem conexão com o servidor. Verifique sua internet.',
     })
     expect(lerErro(new ApiError(500, null)).tipo).toBe('outro')
+  })
+})
+
+describe('pagamento de fatura (spec 0011)', () => {
+  const soPagamentos = [
+    {
+      mes: '2026-07',
+      transferencias: deteccao('2026-07', { cardPaymentsPaired: 1 }),
+      categorizacao: categorizacao('2026-07'),
+    },
+    {
+      mes: '2026-08',
+      transferencias: deteccao('2026-08', { cardPaymentsPaired: 1 }),
+      categorizacao: categorizacao('2026-08'),
+    },
+  ]
+
+  it('mês só com pagamentos TEM o que reprocessar', () => {
+    const previa = consolidarPrevia(soPagamentos)
+    expect(previa.pares).toBe(0)
+    expect(previa.pagamentos).toBe(2)
+    expect(nadaAReprocessar(previa)).toBe(false)
+    expect(fraseDaPrevia(previa)).toContain(' · 2 pagamentos de fatura · ')
+  })
+
+  it('a execução soma os pagamentos à parte dos pares', async () => {
+    const { chamadas } = chamadasEspias({
+      detectar: (mes) => deteccao(mes, { paired: 1, cardPaymentsPaired: 2 }),
+    })
+    const concluidos: number[] = []
+    const desfecho = await executarPlano(planoDeExecucao(['2026-07']), chamadas, (c) =>
+      concluidos.push(c.pagamentos),
+    )
+    expect(desfecho).toEqual({ ok: true, total: { pares: 1, pagamentos: 2, categorizados: 10 } })
+    expect(concluidos).toEqual([2, 0])
+  })
+
+  it('as frases do progresso e do resultado', () => {
+    const passo = { mes: '2026-07', etapa: 'transferencias' } as const
+    expect(fraseDoPasso(passo, 1, 1)).toBe('Julho: 1 par e 1 pagamento de fatura.')
+    expect(fraseDoPasso(passo, 0, 2)).toBe('Julho: 2 pagamentos de fatura.')
+    expect(fraseDoResultado({ pares: 0, pagamentos: 1, categorizados: 0 })).toBe(
+      'Reprocessado — 1 pagamento de fatura.',
+    )
+    expect(fraseDoResultado({ pares: 3, pagamentos: 2, categorizados: 40 })).toBe(
+      'Reprocessado — 3 pares de transferência, 2 pagamentos de fatura e 40 lançamentos categorizados.',
+    )
   })
 })

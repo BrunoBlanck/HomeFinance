@@ -60,8 +60,8 @@ function faturaC6CSV(): Buffer {
 
 /** Seleciona a conta de destino, escolhe a fatura e pede análise. */
 async function tentarImportarFatura(page: Page, contaLabel: string): Promise<void> {
-  await page.getByLabel('Conta de destino').selectOption({ label: contaLabel })
-  await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+  await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: contaLabel })
+  await page.getByLabel('Arquivo do extrato').setInputFiles({
     name: 'Fatura_C6.csv',
     mimeType: 'text/csv',
     buffer: faturaC6CSV(),
@@ -119,10 +119,15 @@ test.describe('importação C6 — o beco sem saída virou caminho', () => {
     await page.getByRole('button', { name: 'Criar conta', exact: true }).click()
 
     // A conta nova entra no seletor e já fica pré-selecionada como destino
-    // (algo passou a estar selecionado). A prova de que é o CARTÃO vem no passo
+    // (algo passou a estar selecionado). A opção trocou sozinha para fatura, e a
+    // lista é só de cartões: a conta corrente não está nela. A prova de que é o CARTÃO vem no passo
     // seguinte: reanalisar dá certo em vez de repetir o mismatch — só um
     // credit_card faz a fatura passar.
-    await expect(page.getByLabel('Conta de destino')).toHaveValue(/.+/)
+    await expect(page.getByRole('radio', { name: 'Fatura do cartão' })).toBeChecked()
+    const cartao = page.getByRole('combobox', { name: 'Cartão de crédito', exact: true })
+    await expect(cartao).toHaveValue(/.+/)
+    await expect(cartao.locator('option:checked')).toHaveText(CARTAO_C6)
+    await expect(cartao.locator('option', { hasText: CONTA_CORRENTE_C6 })).toHaveCount(0)
 
     // --- passo 3: reenviar a MESMA fatura, agora no cartão -----------------
     // O arquivo continua lá; basta reanalisar.
@@ -154,24 +159,25 @@ test.describe('importação C6 — o beco sem saída virou caminho', () => {
     ).toBeVisible()
     await expect(page).toHaveURL(/\/importar\/[0-9a-f-]+\/resultado$/)
 
-    // --- passo 5: ver os lançamentos ---------------------------------------
-    await page.getByRole('button', { name: /Ver os lançamentos de/ }).click()
-    await expect(page).toHaveURL(/\/lancamentos\?mes=2026-09/)
-    await expect(page.getByRole('heading', { level: 1, name: 'Lançamentos' })).toBeVisible()
+    // --- passo 5: ver as compras, no menu do cartão (spec 0011) -------------
+    await page.getByRole('button', { name: 'Ver as compras de setembro' }).click()
+    await expect(page).toHaveURL(/\/cartao\/compras\?mes=2026-09/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Compras no cartão' })).toBeVisible()
 
     for (const compra of COMPRAS) {
       await expect(page.getByRole('row', { name: new RegExp(compra.descricao) })).toBeVisible()
     }
 
-    // O SINAL chegou certo: compra positiva é SAÍDA. Se o parser do C6
-    // invertesse o sinal, aqui a compra apareceria como entrada — o texto para
-    // leitor de tela é "negativos" (saída), não "positivos".
-    await expect(
-      page
-        .getByRole('row', { name: /QUIRPEL QA EXEMPLO/ })
-        .getByText('R$ 120,00 negativos', { exact: true }),
-    ).toBeAttached()
+    // O SINAL chegou certo: compra positiva é SAÍDA. Esta lista só tem compras e
+    // não escreve sinal; se o parser do C6 invertesse, a linha seria crédito e
+    // não estaria aqui. A dívida do cartão, no fim, confirma o lado.
+    await expect(page.getByText(/413,58 em 3 compras$/)).toBeVisible()
     // E a parcela foi preservada na descrição.
     await expect(page.getByRole('row', { name: /MOVEL QA EXEMPLO · 2\/7/ })).toBeVisible()
+
+    await page.goto('/contas')
+    await expect(
+      page.getByRole('row', { name: new RegExp(CARTAO_C6) }).getByText('-413,58', { exact: true }),
+    ).toBeVisible()
   })
 })

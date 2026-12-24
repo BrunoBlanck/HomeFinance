@@ -158,7 +158,7 @@ type confirmRequest struct {
 	DefaultCategoryID *string `json:"defaultCategoryId"`
 }
 
-// decisionRequest é UMA decisão do corpo. Só estes cinco campos existem
+// decisionRequest é UMA decisão do corpo. Só estes seis campos existem
 // (ImportDecision é `additionalProperties: false`): em particular NÃO existe
 // `matchTransactionId` — a perna do `link` é a que a análise gravou no
 // staging, e mandá-la aqui é 400 pelo DisallowUnknownFields.
@@ -172,6 +172,10 @@ type decisionRequest struct {
 
 	CounterpartAccountID string `json:"counterpartAccountId"`
 	StatementID          string `json:"statementId"`
+
+	// AllowDuplicate é ponteiro para a presença contar: fora de `transfer` ele é
+	// 400 mesmo `false`.
+	AllowDuplicate *bool `json:"allowDuplicate"`
 }
 
 // optionalString distingue os TRÊS estados de um campo anulável: ausente, nulo
@@ -262,6 +266,7 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 			CategoryID:           d.CategoryID.paraDominio(),
 			CounterpartAccountID: d.CounterpartAccountID,
 			StatementID:          d.StatementID,
+			AllowDuplicate:       d.AllowDuplicate,
 		})
 	}
 	if body.Statement != nil {
@@ -276,6 +281,12 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fail(w, r, err, "confirmando lote de importação")
 		return
+	}
+	if view.duplicatesAllowed > 0 {
+		h.lg.InfoContext(r.Context(), "importação: transferências registradas apesar de já lançadas",
+			slog.String("request_id", httpserver.RequestIDFromContext(r.Context())),
+			slog.Int("allowed", view.duplicatesAllowed),
+		)
 	}
 	httpserver.WriteJSON(w, http.StatusOK, view)
 }
@@ -325,7 +336,7 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error, contex
 		return
 	}
 
-	// 2) Os seis códigos próprios da importação, cada um mapeando para uma
+	// 2) Os sete códigos próprios da importação, cada um mapeando para uma
 	//    ação diferente da tela (§5.4).
 	switch {
 	case errors.Is(err, archive.ErrPasswordRequired):
@@ -365,6 +376,16 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error, contex
 		// nunca PII. Ver targetMismatchError.
 		httpserver.WriteUnprocessable(w, httpserver.CodeImportTargetMismatch,
 			httpserver.MsgImportTargetMismatch, targetMismatchFields(err))
+		return
+
+	case errors.Is(err, ErrTransferAlreadyRecorded):
+		var jaLancada *transferAlreadyRecordedError
+		var campos map[string]string
+		if errors.As(err, &jaLancada) {
+			campos = jaLancada.campos()
+		}
+		httpserver.WriteUnprocessable(w, httpserver.CodeImportTransferAlreadyRecorded,
+			httpserver.MsgImportTransferAlreadyRecorded, campos)
 		return
 	}
 
@@ -629,6 +650,8 @@ func formaDoPedido(err error) (campo, mensagem string, ok bool) {
 		return "statementId", "A fatura só pode ser informada ao registrar uma transferência.", true
 	case errors.Is(err, ErrCategoryOnlyOnImport):
 		return "categoryId", "A categoria só pode ser informada ao importar a linha.", true
+	case errors.Is(err, ErrAllowDuplicateOnlyOnTransfer):
+		return "allowDuplicate", "Esta liberação só vale ao registrar uma transferência.", true
 	case errors.Is(err, transaction.ErrBrokenTransfer):
 		return "counterpartAccountId", "Não consegui montar o par da transferência.", true
 	default:

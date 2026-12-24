@@ -9,7 +9,6 @@ import (
 	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/civil"
-	"github.com/brunorblanck/homefinance/backend/internal/platform/logging"
 	"github.com/brunorblanck/homefinance/backend/internal/report"
 	"github.com/brunorblanck/homefinance/backend/internal/textnorm"
 	"github.com/brunorblanck/homefinance/backend/internal/transaction"
@@ -20,10 +19,9 @@ import (
 
 // Volume: o relatório de um mês pesado — 200 categorias (o teto da taxonomia),
 // 10 contas (3 delas cartão) e 10 mil lançamentos vivos — tem de sair em UMA
-// consulta, com a saída limitada pela ESTRUTURA (categorias × contas) e não
+// consulta por lado, com a saída limitada pela ESTRUTURA (categorias) e não
 // pelo volume. É o teste que pega um N+1 antes do usuário: nada aqui pode
-// crescer com o número de lançamentos, e o recorte por conta (ADR-032) não
-// acrescenta consulta nenhuma à agregação.
+// crescer com o número de lançamentos nem de contas (spec 0011).
 
 // contadorDeConsultas conta as idas ao banco. `Scan` passa pelos callbacks de
 // Query; Raw e Row entram junto para que nenhuma consulta escape da contagem.
@@ -32,7 +30,12 @@ type contadorDeConsultas struct{ n atomic.Int64 }
 func instrumentarConsultas(t *testing.T, s *store) *contadorDeConsultas {
 	t.Helper()
 	c := &contadorDeConsultas{}
-	contar := func(*gorm.DB) { c.n.Add(1) }
+	// DryRun é a montagem de uma subconsulta, não uma ida ao banco.
+	contar := func(db *gorm.DB) {
+		if !db.DryRun {
+			c.n.Add(1)
+		}
+	}
 	g := s.db.Gorm()
 	require.NoError(t, g.Callback().Query().After("gorm:query").Register("qa:contar_query", contar))
 	require.NoError(t, g.Callback().Raw().After("gorm:raw").Register("qa:contar_raw", contar))
@@ -45,7 +48,7 @@ func instrumentarConsultas(t *testing.T, s *store) *contadorDeConsultas {
 	return c
 }
 
-func TestSumByCategoryAndAccountEmVolumeEhUmaConsultaSo(t *testing.T) {
+func TestSumByCategoryEmVolumeEhUmaConsultaPorLado(t *testing.T) {
 	if testing.Short() {
 		t.Skip("volume: pulado em -short")
 	}
@@ -58,10 +61,8 @@ func TestSumByCategoryAndAccountEmVolumeEhUmaConsultaSo(t *testing.T) {
 
 		// --- 10 contas, 3 delas cartão de crédito ---------------------------
 		//
-		// Com a conta na CHAVE de agrupamento, o número de contas multiplica as
-		// LINHAS da saída — e é isso que o teste mede: 10 contas × 200
-		// categorias continua sendo UMA consulta, e a saída continua limitada
-		// pela estrutura, não pelo volume.
+		// O lado sai por subconsulta: o número de contas não multiplica nem as
+		// linhas da saída nem as consultas.
 		const nContas = 10
 		// Três cartões (0, 3 e 6), uma poupança (9) e seis correntes: o
 		// recorte tem de separar um conjunto que não é nem tudo nem nada.
@@ -148,15 +149,11 @@ func TestSumByCategoryAndAccountEmVolumeEhUmaConsultaSo(t *testing.T) {
 			require.NoError(t, s.transactions.CreateBatch(ctx, casa, []transaction.Transaction{tx}))
 		}
 
-		esperadoPorChave := map[[2]string]int64{}
-		esperadoCartao := int64(0)
+		esperadoCartao := map[string]int64{}
 		for i := range nVivos {
 			cents := int64(1 + i%997)
-			// A conta NÃO pode ser função de `i % len(ids)`: seria a mesma
-			// conta para a mesma categoria sempre, e a saída teria uma linha
-			// por categoria — exatamente o que este teste deveria detectar se
-			// alguém removesse a conta da chave. Com `i / len(ids)` cada
-			// categoria aparece em TODAS as dez contas.
+			// Com `i / len(ids)` cada categoria aparece em TODAS as contas, dos
+			// dois lados: se o lado sumisse do WHERE, todo total mudaria.
 			contaDaLinha := contasIDs[(i/len(ids))%nContas]
 			chave := ""
 			var cat *string
@@ -165,12 +162,12 @@ func TestSumByCategoryAndAccountEmVolumeEhUmaConsultaSo(t *testing.T) {
 				cat = &id
 				chave = id
 			}
-			esperadoPorCategoria[chave] += cents
-			esperadoPorChave[[2]string{chave, contaDaLinha}] += cents
 			if cartoes[contaDaLinha] {
-				esperadoCartao += cents
+				esperadoCartao[chave] += cents
+			} else {
+				esperadoPorCategoria[chave] += cents
+				esperadoTotal += cents
 			}
-			esperadoTotal += cents
 			novo(minha.ID, contaDaLinha, cat, transaction.KindExpense, cents, "2026-09", false)
 		}
 		enviar()
@@ -204,63 +201,50 @@ func TestSumByCategoryAndAccountEmVolumeEhUmaConsultaSo(t *testing.T) {
 		// --- a medição -------------------------------------------------------
 		contador := instrumentarConsultas(t, s)
 		inicio := time.Now()
-		rows, err := s.transactions.SumByCategoryAndAccount(ctx, minha.ID, "2026-09", transaction.KindExpense)
+		rows, err := s.transactions.SumByCategory(ctx, minha.ID, "2026-09", transaction.KindExpense)
 		decorrido := time.Since(inicio)
 		require.NoError(t, err)
-
 		assert.Equal(t, int64(1), contador.n.Load(),
 			"a agregação é UMA consulta — qualquer número maior é N+1 esperando o mês cheio")
-		assert.LessOrEqual(t, len(rows), (category.MaxPerHousehold+1)*account.MaxPerHousehold,
-			"a saída é limitada pela estrutura, nunca pelo volume de lançamentos")
-		assert.LessOrEqual(t, len(rows), (category.MaxPerHousehold+1)*nContas,
-			"e, na prática, pelas contas que a casa tem")
 
-		var total, count int64
-		porCategoriaObtido := map[string]int64{}
-		var cartaoObtido int64
-		for _, r := range rows {
-			chave := ""
-			if r.CategoryID != nil {
-				chave = *r.CategoryID
+		contador.n.Store(0)
+		inicio = time.Now()
+		doCartao, err := s.transactions.SumCardByCategory(ctx, minha.ID, "2026-09")
+		decorridoCartao := time.Since(inicio)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), contador.n.Load(), "compras e créditos do cartão saem da MESMA consulta")
+
+		assert.LessOrEqual(t, len(rows), category.MaxPerHousehold+2,
+			"categorias + a linha nula + a do pagamento, nunca o volume")
+		assert.LessOrEqual(t, len(doCartao), 2*(category.MaxPerHousehold+1))
+
+		somar := func(linhas []report.CategoryTotal, fluxo string) (map[string]int64, int64) {
+			out := map[string]int64{}
+			var total int64
+			for _, r := range linhas {
+				if r.Flow != fluxo {
+					continue
+				}
+				chave := ""
+				if r.CategoryID != nil {
+					chave = *r.CategoryID
+				}
+				out[chave] += r.TotalCents
+				total += r.TotalCents
 			}
-			total += r.TotalCents
-			count += r.Count
-			porCategoriaObtido[chave] += r.TotalCents
-			if cartoes[r.AccountID] {
-				cartaoObtido += r.TotalCents
-			}
-			assert.Equal(t, esperadoPorChave[[2]string{chave, r.AccountID}], r.TotalCents,
-				"chave (%q, %q)", chave, r.AccountID)
+			return out, total
 		}
-		assert.Equal(t, esperadoPorCategoria, porCategoriaObtido,
-			"somadas por categoria, as linhas por conta dão a agregação antiga")
-		assert.Equal(t, esperadoCartao, cartaoObtido, "a partição `credit` sai das mesmas linhas")
-		assert.Equal(t, esperadoTotal, total, "sem o ruído de outro mês, outra natureza, outra casa e excluídos")
-		assert.Equal(t, int64(nVivos), count)
+		obtido, total := somar(rows, transaction.KindExpense)
+		assert.Equal(t, esperadoPorCategoria, obtido)
+		assert.Equal(t, esperadoTotal, total, "sem cartão, outro mês, outra natureza, outra casa e excluídos")
+		compras, _ := somar(doCartao, transaction.KindExpense)
+		assert.Equal(t, esperadoCartao, compras)
+		_, creditos := somar(doCartao, transaction.KindIncome)
+		assert.EqualValues(t, 60*2_000_000, creditos, "as receitas do cartão são créditos, no fluxo delas")
 
-		t.Logf("%s: %d lançamentos vivos, %d categorias, %d contas → %d linhas, %d consulta(s), %s",
-			s.backendName, nVivos, len(ids), nContas, len(rows), contador.n.Load(), decorrido)
+		t.Logf("%s: %d lançamentos vivos, %d categorias, %d contas → movimentação %d linhas em %s; cartão %d linhas em %s",
+			s.backendName, nVivos, len(ids), nContas, len(rows), decorrido, len(doCartao), decorridoCartao)
 		assert.Less(t, decorrido, 5*time.Second, "a agregação indexada não pode levar segundos")
-
-		// O relatório completo, pelo SERVIÇO, nos três recortes: cada um é a
-		// agregação (1) mais as categorias (1) mais — só nos recortes — as
-		// contas (1). Nenhuma consulta cresce com o volume.
-		svc := report.NewService(s.transactions, s.categories, s.accounts, logging.Discard())
-		ator := report.Actor{HouseholdID: minha.ID, UserID: "u"}
-		medir := func(grupo string, esperadas int64) report.CategoryReportView {
-			contador.n.Store(0)
-			v, err := svc.ByCategory(ctx, ator, report.ByCategoryInput{Month: "2026-09", Kind: "expense", AccountGroup: grupo})
-			require.NoError(t, err)
-			assert.Equal(t, esperadas, contador.n.Load(), "consultas no recorte %q", grupo)
-			return v
-		}
-		todas := medir("", 2)
-		credito := medir(report.AccountGroupCredit, 3)
-		debito := medir(report.AccountGroupDebit, 3)
-
-		assert.Equal(t, esperadoTotal, todas.TotalCents)
-		assert.Equal(t, esperadoCartao, credito.TotalCents)
-		assert.Equal(t, todas.TotalCents, credito.TotalCents+debito.TotalCents, "credit + debit == todas, com 10 mil linhas")
-		assert.Equal(t, todas.Count, credito.Count+debito.Count)
+		assert.Less(t, decorridoCartao, 5*time.Second)
 	})
 }

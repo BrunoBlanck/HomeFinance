@@ -98,10 +98,52 @@ type repoFake struct {
 	// armadilha que separa "limite previsto" de "falha do servidor".
 	erroUncategorized error
 	erroCandidatas    error
+
+	// contas dá o LADO de cada linha (spec 0011), como a subconsulta em
+	// `accounts` do repositório real. Linha cuja conta não está aqui não é de
+	// lado nenhum e some dos dois — a mesma falha fechada do real.
+	contas *contasFake
+	// escopos guarda o lado de cada List, Summary e ListUncategorized.
+	escopos []transaction.AccountScope
+}
+
+// lado devolve o lado da linha, ou vazio quando a conta não é da casa.
+func (r *repoFake) lado(t transaction.Transaction) transaction.AccountScope {
+	conta, ok := r.contas.linhas[t.AccountID]
+	switch {
+	case !ok || conta.HouseholdID != t.HouseholdID:
+		return ""
+	case conta.Kind == account.KindCreditCard:
+		return transaction.ScopeCard
+	default:
+		return transaction.ScopeLedger
+	}
+}
+
+// grupoNoCartao informa se o grupo da linha tem perna viva de um destes kinds em
+// conta de cartão — o EXISTS de gormstore/account_scope.go.
+func (r *repoFake) grupoNoCartao(t transaction.Transaction, kinds ...string) bool {
+	if t.TransferGroupID == nil {
+		return false
+	}
+	for _, o := range r.linhas {
+		if o.HouseholdID == t.HouseholdID && o.DeletedAt == nil && o.TransferGroupID != nil &&
+			*o.TransferGroupID == *t.TransferGroupID && slices.Contains(kinds, o.Kind) &&
+			r.lado(o) == transaction.ScopeCard {
+			return true
+		}
+	}
+	return false
+}
+
+// pagamento é a definição de pagamento de fatura do repositório real.
+func (r *repoFake) pagamento(t transaction.Transaction) bool {
+	return t.Kind == transaction.KindTransferOut && r.lado(t) == transaction.ScopeLedger &&
+		r.grupoNoCartao(t, transaction.KindTransferIn)
 }
 
 func novoRepo() *repoFake {
-	return &repoFake{linhas: map[string]transaction.Transaction{}}
+	return &repoFake{linhas: map[string]transaction.Transaction{}, contas: novasContas()}
 }
 
 func (r *repoFake) proximoID() string {
@@ -165,6 +207,7 @@ func (r *repoFake) ByID(_ context.Context, householdID, id string) (*transaction
 		return nil, transaction.ErrNotFound
 	}
 	copia := t
+	copia.CardPayment = r.pagamento(t)
 	return &copia, nil
 }
 
@@ -185,7 +228,7 @@ func naCategoria(t transaction.Transaction, categorias map[string]struct{}) bool
 	return ok
 }
 
-func noGrupoDeTipo(t transaction.Transaction, grupo string, marcadas map[string]struct{}) bool {
+func noGrupoDeTipo(t transaction.Transaction, pagamento bool, grupo string, marcadas map[string]struct{}) bool {
 	marcada := t.CategoryID != nil && func() bool {
 		_, ok := marcadas[*t.CategoryID]
 		return ok
@@ -194,9 +237,11 @@ func noGrupoDeTipo(t transaction.Transaction, grupo string, marcadas map[string]
 	case transaction.KindGroupIncome:
 		return t.Kind == transaction.KindIncome && !marcada
 	case transaction.KindGroupExpense:
-		return t.Kind == transaction.KindExpense && !marcada
+		return t.Kind == transaction.KindExpense && !marcada || pagamento
+	case transaction.KindGroupCardPayment:
+		return pagamento
 	case transaction.KindGroupTransfer:
-		return t.IsTransfer()
+		return t.IsTransfer() && !pagamento
 	case transaction.KindGroupInvestment:
 		return (t.Kind == transaction.KindIncome || t.Kind == transaction.KindExpense) && marcada
 	default:
@@ -214,7 +259,11 @@ func (r *repoFake) List(_ context.Context, householdID string, f transaction.Lis
 	// viram "sem filtro". É o que dá sentido ao teste do curto-circuito — sem
 	// elas aqui, a lista sairia vazia de qualquer jeito e o teste não provaria
 	// nada.
-	if !transaction.ValidKindGroup(f.KindGroup) {
+	r.escopos = append(r.escopos, f.Scope)
+	if !f.Scope.Valid() {
+		return nil, transaction.ErrMissingAccountScope
+	}
+	if !grupoValidoNoLado(f.Scope, f.KindGroup) {
 		return nil, transaction.ErrUnknownKindGroup
 	}
 	marcadas := conjunto(f.InvestmentCategoryIDs)
@@ -243,7 +292,14 @@ func (r *repoFake) List(_ context.Context, householdID string, f transaction.Lis
 		if f.StatementID != "" && (t.StatementID == nil || *t.StatementID != f.StatementID) {
 			continue
 		}
-		if f.KindGroup != "" && !noGrupoDeTipo(t, f.KindGroup, marcadas) {
+		if r.lado(t) != f.Scope {
+			continue
+		}
+		if f.Uncategorized && (t.CategoryID != nil || !categorizavel(t)) {
+			continue
+		}
+		t.CardPayment = r.pagamento(t)
+		if f.KindGroup != "" && !noGrupoDeTipo(t, t.CardPayment, f.KindGroup, marcadas) {
 			continue
 		}
 		if len(categorias) > 0 && !naCategoria(t, categorias) {
@@ -304,7 +360,11 @@ func (r *repoFake) Summary(_ context.Context, householdID string, f transaction.
 	// O grupo NÃO entra no WHERE deste resumo — é o desenho da emenda E2d —,
 	// mas é conferido antes dele, como no repositório real, e `investment`
 	// com conjunto vazio falha fechado pelo mesmo motivo de List.
-	if !transaction.ValidKindGroup(f.KindGroup) {
+	r.escopos = append(r.escopos, f.Scope)
+	if !f.Scope.Valid() {
+		return transaction.Summary{}, transaction.ErrMissingAccountScope
+	}
+	if !grupoValidoNoLado(f.Scope, f.KindGroup) {
 		return transaction.Summary{}, transaction.ErrUnknownKindGroup
 	}
 	marcadas := conjunto(f.InvestmentCategoryIDs)
@@ -348,9 +408,20 @@ func (r *repoFake) Summary(_ context.Context, householdID string, f transaction.
 		if len(categoriasDoResumo) > 0 && !naCategoria(t, categoriasDoResumo) {
 			continue
 		}
+		if r.lado(t) != f.Scope {
+			continue
+		}
+		if f.Uncategorized && (t.CategoryID != nil || !categorizavel(t)) {
+			continue
+		}
 		out.Count++
 
-		linha := linhaDe(t.Kind)
+		fluxo := t.Kind
+		if r.pagamento(t) {
+			fluxo = transaction.FlowCardPayment
+			out.ExpenseCents += t.AmountCents
+		}
+		linha := linhaDe(fluxo)
 		linha.Count++
 		linha.TotalCents += t.AmountCents
 		if t.CategoryID == nil {
@@ -393,6 +464,13 @@ func (r *repoFake) Summary(_ context.Context, householdID string, f transaction.
 	})
 	out.NetCents = out.IncomeCents - out.ExpenseCents
 	return out, nil
+}
+
+// grupoValidoNoLado é a allowlist por lado do real: pagamento de fatura só
+// existe na movimentação.
+func grupoValidoNoLado(lado transaction.AccountScope, grupo string) bool {
+	return transaction.ValidKindGroup(grupo) &&
+		(grupo != transaction.KindGroupCardPayment || lado == transaction.ScopeLedger)
 }
 
 func (r *repoFake) SumByAccount(_ context.Context, householdID string) (map[string]int64, error) {
@@ -497,9 +575,13 @@ func (r *repoFake) ImportBatchFootprint(_ context.Context, householdID, importBa
 // para o serviço: escopo por casa, só linhas vivas onde o real usa scope, e o
 // `category_id IS NULL` de SetCategoryWhereNull.
 
-func (r *repoFake) ListUncategorized(_ context.Context, householdID, competenceMonth string, limit int) ([]transaction.UncategorizedRow, error) {
+func (r *repoFake) ListUncategorized(_ context.Context, householdID, competenceMonth string, lado transaction.AccountScope, limit int) ([]transaction.UncategorizedRow, error) {
 	if r.erroUncategorized != nil {
 		return nil, r.erroUncategorized
+	}
+	r.escopos = append(r.escopos, lado)
+	if !lado.Valid() {
+		return nil, transaction.ErrMissingAccountScope
 	}
 	var out []transaction.UncategorizedRow
 	for _, id := range r.ordem {
@@ -507,7 +589,7 @@ func (r *repoFake) ListUncategorized(_ context.Context, householdID, competenceM
 		if t.HouseholdID != householdID || t.DeletedAt != nil || t.CompetenceMonth != competenceMonth {
 			continue
 		}
-		if t.CategoryID != nil || (t.Kind != transaction.KindIncome && t.Kind != transaction.KindExpense) {
+		if r.lado(t) != lado || t.CategoryID != nil || (t.Kind != transaction.KindIncome && t.Kind != transaction.KindExpense) {
 			continue
 		}
 		out = append(out, transaction.UncategorizedRow{
@@ -575,6 +657,9 @@ func (r *repoFake) ListTransferLegs(_ context.Context, householdID string, f tra
 		if t.HouseholdID != householdID || t.DeletedAt != nil || !t.IsTransfer() || t.CompetenceMonth != f.CompetenceMonth {
 			continue
 		}
+		if !r.paraTransfers(t) {
+			continue
+		}
 		if f.AccountID == "" && t.Kind != transaction.KindTransferOut {
 			continue
 		}
@@ -605,6 +690,12 @@ func (r *repoFake) ListTransferLegs(_ context.Context, householdID string, f tra
 	return out, nil
 }
 
+// paraTransfers é scopeSemCartao: movimentação sem grupo que toque cartão.
+func (r *repoFake) paraTransfers(t transaction.Transaction) bool {
+	return r.lado(t) == transaction.ScopeLedger &&
+		!r.grupoNoCartao(t, transaction.KindTransferIn, transaction.KindTransferOut)
+}
+
 // antesDoCursor reproduz `occurred_on < ? OR (occurred_on = ? AND id < ?)`.
 func antesDoCursor(t transaction.Transaction, c *transaction.Cursor) bool {
 	if t.OccurredOn.Before(c.OccurredOn) {
@@ -632,7 +723,7 @@ func (r *repoFake) TransferLegsOfMonth(_ context.Context, householdID, competenc
 	for _, id := range r.ordem {
 		t := r.linhas[id]
 		if t.HouseholdID != householdID || t.DeletedAt != nil || !t.IsTransfer() ||
-			t.CompetenceMonth != competenceMonth || t.TransferGroupID == nil {
+			t.CompetenceMonth != competenceMonth || t.TransferGroupID == nil || !r.paraTransfers(t) {
 			continue
 		}
 		out = append(out, transaction.TransferLegSummary{
@@ -741,7 +832,8 @@ func (r *repoFake) ehCandidata(t transaction.Transaction, householdID string) bo
 	}
 	// DESPESA de fatura fica fora (nem candidata, nem espelho): convertê-la
 	// mudaria o total cobrado da fatura. A receita de fatura continua.
-	if t.StatementID != nil && t.Kind == transaction.KindExpense {
+	// A de conta de cartão também, com ou sem fatura (spec 0011).
+	if t.Kind == transaction.KindExpense && (t.StatementID != nil || r.lado(t) != transaction.ScopeLedger) {
 		return false
 	}
 	return t.Kind == transaction.KindIncome || t.Kind == transaction.KindExpense
@@ -833,6 +925,9 @@ func (r *repoFake) ConvertToTransferPair(_ context.Context, householdID string, 
 		// O WHERE do real: casa, viva, a conta da perna, sem grupo e com o
 		// kind ESPERADO.
 		if !ok || t.HouseholdID != householdID || t.DeletedAt != nil || t.TransferGroupID != nil {
+			return transaction.ErrTransferConversionConflict
+		}
+		if perna.de == transaction.KindExpense && r.lado(t) != transaction.ScopeLedger {
 			return transaction.ErrTransferConversionConflict
 		}
 		if t.AccountID != perna.conta || t.Kind != perna.de {
@@ -1211,6 +1306,7 @@ func novoAmbiente(t *testing.T, opts ...transaction.Option) *ambiente {
 
 	repo := novoRepo()
 	contas := novasContas()
+	repo.contas = contas
 	categorias := novasCategorias()
 	faturas := novasFaturas()
 	auditor := &auditorFake{}
@@ -1261,13 +1357,14 @@ func TestListFiltraPorCompetenciaENaoPorCaixa(t *testing.T) {
 		CompetenceMonth: "2026-09",
 	})
 
-	setembro, err := amb.svc.List(t.Context(), ator(minhaCasa), transaction.ListInput{Month: "2026-09"})
+	// Compra de cartão é lida pela rota do cartão (spec 0011).
+	setembro, err := amb.svc.ListCard(t.Context(), ator(minhaCasa), transaction.CardListInput{Month: "2026-09"})
 	require.NoError(t, err)
 	require.Len(t, setembro.Items, 1)
 	assert.Equal(t, "2026-08", setembro.Items[0].YearMonth, "o mês de caixa continua gravado e visível")
 	assert.Equal(t, "2026-09", setembro.Items[0].CompetenceMonth)
 
-	agosto, err := amb.svc.List(t.Context(), ator(minhaCasa), transaction.ListInput{Month: "2026-08"})
+	agosto, err := amb.svc.ListCard(t.Context(), ator(minhaCasa), transaction.CardListInput{Month: "2026-08"})
 	require.NoError(t, err)
 	assert.Empty(t, agosto.Items, "filtrar por caixa traria a compra no mês errado")
 }
@@ -1543,9 +1640,10 @@ func TestRestaurarTransferenciaVoltaComOParInteiro(t *testing.T) {
 	})
 	require.NoError(t, amb.svc.SoftDelete(t.Context(), ator(minhaCasa), saida.ID))
 
-	_, err := amb.svc.Restore(t.Context(), ator(minhaCasa), saida.ID)
+	view, err := amb.svc.Restore(t.Context(), ator(minhaCasa), saida.ID)
 	require.NoError(t, err)
 
+	assert.True(t, view.CardPayment, "a resposta é lida com o par inteiro de volta")
 	assert.Nil(t, amb.repo.linhas[saida.ID].DeletedAt)
 	assert.Nil(t, amb.repo.linhas[entrada.ID].DeletedAt, "meia transferência não existe, nem na volta")
 }

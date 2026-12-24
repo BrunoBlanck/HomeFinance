@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/aiimport"
 	"github.com/brunorblanck/homefinance/backend/internal/category"
 	"github.com/brunorblanck/homefinance/backend/internal/transaction"
@@ -394,8 +395,13 @@ func TestQAPeriodTransactionsBateComCountDiretoNoBanco(t *testing.T) {
 			a.lancar(t, a.casa.ID, d.kind, c.corrente, d.desc, d.mes)
 		}
 	}
-	// Outra conta da mesma casa, na janela: conta.
+	// Outra conta de movimentação da mesma casa, na janela: conta.
+	poupanca := a.contaDoTipo(t, a.casa.ID, "Poupança", account.KindSavings)
 	for range 3 {
+		a.lancar(t, a.casa.ID, transaction.KindExpense, poupanca, "Compra na poupanca", "2026-08")
+	}
+	// Cartão da mesma casa, na janela: NÃO conta (spec 0011).
+	for range 4 {
 		a.lancar(t, a.casa.ID, transaction.KindExpense, c.cartao, "Compra no cartao", "2026-08")
 	}
 	contaAlheia := a.conta(t, a.alheia.ID, "Conta alheia")
@@ -408,11 +414,12 @@ func TestQAPeriodTransactionsBateComCountDiretoNoBanco(t *testing.T) {
 		`SELECT COUNT(*) FROM transactions
 		  WHERE household_id = ? AND deleted_at IS NULL
 		    AND competence_month IN (?, ?, ?)
-		    AND kind IN (?, ?)`,
+		    AND kind IN (?, ?)
+		    AND account_id <> ?`,
 		a.casa.ID, "2026-07", "2026-08", "2026-09",
-		transaction.KindIncome, transaction.KindExpense,
+		transaction.KindIncome, transaction.KindExpense, c.cartao,
 	).Scan(&direto).Error)
-	require.EqualValues(t, 12, direto, "3 + 2 + 4 + 3 do cartão (tudo income/expense na janela)")
+	require.EqualValues(t, 12, direto, "3 + 2 + 4 + 3 da poupança (tudo income/expense na janela, sem o cartão)")
 
 	in := input(aiimport.Payload{AccountKeywords: []aiimport.AccountKeywordEntry{deConta(c.cartao, "Cartão", "boleto")}})
 	previa, err := a.svc.Preview(t.Context(), a.ator(), in)

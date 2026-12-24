@@ -1,15 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { Transaction } from '@/api/types'
 import { FormError } from '@/components/Alert/FormError'
 import { Button } from '@/components/Button/Button'
 import { Dialog } from '@/components/Dialog/Dialog'
+import type { AlvoDoLancamento } from '@/lib/alvo'
 import { dataCompleta } from '@/lib/civil'
+import { ehPagamentoDeFatura, ehTransferencia } from '@/lib/kind'
 import { formatarDinheiro } from '@/lib/money'
 import styles from './ExcluirLancamentoDialog.module.css'
 
 type Props = {
   /** O lançamento a excluir; `null` mantém o diálogo fechado. */
   lancamento: Transaction | null
+  /** O lado que a tela mostra: escolhe as palavras. */
+  alvo: AlvoDoLancamento
   /** A outra perna da transferência, quando ela está entre as linhas
    *  carregadas. Ausente não impede a exclusão — só muda o texto, que passa a
    *  falar de "a outra conta" em vez de nomeá-la. */
@@ -21,10 +25,11 @@ type Props = {
   erro?: string | undefined
 }
 
-/** Confirmação de exclusão de lançamento.
+/** Confirmação de exclusão de lançamento, de transferência, de pagamento de
+ *  fatura e de compra no cartão.
  *
  *  Composição sobre o `Dialog` existente, e não um `ConfirmDialog` novo: o que
- *  muda entre os dois casos é o TEXTO, e texto não é motivo para criar
+ *  muda entre os casos é o TEXTO, e texto não é motivo para criar
  *  componente.
  *
  *  A regra que este arquivo existe para cumprir: excluir uma perna de
@@ -32,15 +37,21 @@ type Props = {
  *  corrido no título e no corpo — não num ícone, não numa cor. O rótulo do
  *  botão destrutivo repete o escopo ("as duas pernas") porque é o último texto
  *  que a pessoa lê antes de clicar, e é o único que ela lê se estiver com
- *  pressa. */
+ *  pressa.
+ *
+ *  O corpo descreve o diálogo junto com a descrição (`aria-describedby`): a
+ *  consequência — a dívida do cartão volta, as duas pernas somem — é ouvida ao
+ *  abrir, e não só por quem percorre o conteúdo. */
 export function ExcluirLancamentoDialog({
   lancamento,
+  alvo,
   contraparte,
   onCancel,
   onConfirm,
   excluindo,
   erro,
 }: Props) {
+  const corpoId = useId()
   // O `<dialog>` fecha com animação e o conteúdo continua montado durante ela.
   // Sem lembrar do último alvo, o texto piscaria vazio no caminho de saída.
   const [ultimo, setUltimo] = useState<Transaction | null>(lancamento)
@@ -48,10 +59,10 @@ export function ExcluirLancamentoDialog({
     if (lancamento) setUltimo(lancamento)
   }, [lancamento])
 
-  const alvo = lancamento ?? ultimo
-  if (!alvo) return null
+  const linha = lancamento ?? ultimo
+  if (!linha) return null
 
-  const texto = textoDoDialogo(alvo, contraparte)
+  const texto = textoDoDialogo(linha, alvo, contraparte)
 
   return (
     <Dialog
@@ -59,6 +70,7 @@ export function ExcluirLancamentoDialog({
       onClose={onCancel}
       title={texto.titulo}
       description={texto.descricao}
+      describedBy={corpoId}
       footer={
         <>
           <Button variant="quiet" onClick={onCancel}>
@@ -78,7 +90,9 @@ export function ExcluirLancamentoDialog({
           {erro}
         </FormError>
       ) : null}
-      <p className={styles.corpo}>{texto.corpo}</p>
+      <p className={styles.corpo} id={corpoId}>
+        {texto.corpo}
+      </p>
     </Dialog>
   )
 }
@@ -90,15 +104,38 @@ type TextoDoDialogo = {
   botao: string
 }
 
-function textoDoDialogo(alvo: Transaction, contraparte: Transaction | undefined): TextoDoDialogo {
-  const valor = formatarDinheiro(Math.abs(alvo.amountCents))
-  const data = dataCompleta(alvo.occurredOn)
+function textoDoDialogo(
+  linha: Transaction,
+  alvo: AlvoDoLancamento,
+  contraparte: Transaction | undefined,
+): TextoDoDialogo {
+  const valor = formatarDinheiro(Math.abs(linha.amountCents))
+  const data = dataCompleta(linha.occurredOn)
 
-  if (alvo.kind !== 'transfer_out' && alvo.kind !== 'transfer_in') {
-    const descricao = alvo.description.trim()
+  // Antes do teste de transferência: o `kind` do pagamento é `transfer_out`, e
+  // ele é despesa. O cartão que recebeu não é nomeado (spec 0011 (f)).
+  if (ehPagamentoDeFatura(linha)) {
+    return {
+      titulo: 'Excluir este pagamento de fatura?',
+      descricao: [data, valor, linha.accountName].join(' · '),
+      corpo: `O pagamento sai de Despesas e o saldo da conta é recalculado. A entrada no cartão também é apagada: a dívida do cartão volta a subir ${valor}.`,
+      botao: 'Excluir pagamento',
+    }
+  }
+
+  if (!ehTransferencia(linha.kind)) {
+    const descricao = linha.description.trim()
+    if (alvo === 'compra') {
+      return {
+        titulo: 'Excluir esta compra?',
+        descricao: [descricao || 'Sem descrição', data, valor, linha.accountName].join(' · '),
+        corpo: 'A compra sai da lista e dos gastos do mês, e a dívida do cartão é recalculada.',
+        botao: 'Excluir compra',
+      }
+    }
     return {
       titulo: 'Excluir este lançamento?',
-      descricao: [descricao || 'Sem descrição', data, valor, alvo.accountName].join(' · '),
+      descricao: [descricao || 'Sem descrição', data, valor, linha.accountName].join(' · '),
       corpo: 'O lançamento sai da lista e dos totais do mês, e o saldo da conta é recalculado.',
       botao: 'Excluir lançamento',
     }
@@ -106,8 +143,8 @@ function textoDoDialogo(alvo: Transaction, contraparte: Transaction | undefined)
 
   // A direção do par vem do `kind`, não da ordem em que as linhas chegaram:
   // `transfer_out` é sempre a saída, `transfer_in` sempre a entrada.
-  const origem = alvo.kind === 'transfer_out' ? alvo.accountName : contraparte?.accountName
-  const destino = alvo.kind === 'transfer_in' ? alvo.accountName : contraparte?.accountName
+  const origem = linha.kind === 'transfer_out' ? linha.accountName : contraparte?.accountName
+  const destino = linha.kind === 'transfer_in' ? linha.accountName : contraparte?.accountName
 
   const temOsDoisNomes = origem !== undefined && destino !== undefined
 
@@ -115,7 +152,7 @@ function textoDoDialogo(alvo: Transaction, contraparte: Transaction | undefined)
     titulo: 'Excluir a transferência inteira?',
     descricao: temOsDoisNomes
       ? [data, valor, `${origem} → ${destino}`].join(' · ')
-      : [data, valor, alvo.accountName].join(' · '),
+      : [data, valor, linha.accountName].join(' · '),
     corpo: temOsDoisNomes
       ? `Este lançamento é uma das duas pernas de uma transferência. Excluir aqui apaga as duas: a saída de ${valor} da ${origem} e a entrada de ${valor} no ${destino}. Os saldos das duas contas são recalculados.`
       : `Este lançamento é uma das duas pernas de uma transferência. Excluir aqui apaga as duas: a saída de ${valor} e a entrada de ${valor} na outra conta. Os saldos das duas contas são recalculados.`,

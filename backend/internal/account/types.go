@@ -23,8 +23,8 @@ import (
 // Tipos de conta. Conjunto FECHADO — a validação é por allowlist, nunca por
 // "qualquer string que o cliente mandar".
 //
-// KindCreditCard é, no v1, apenas um rótulo: não há fatura, fechamento nem
-// competência separada de caixa (ADR-019c). Saldo negativo é a dívida.
+// KindCreditCard separa os dois lados do produto (spec 0011): conta deste tipo é
+// cartão, todas as outras são movimentação. Saldo negativo é a dívida.
 const (
 	KindCash       = "cash"
 	KindChecking   = "checking"
@@ -247,6 +247,9 @@ type View struct {
 }
 
 // ListView é a resposta de GET /accounts.
+//
+// Items traz todas as contas, cartões inclusive; TotalBalanceCents soma só as
+// listadas que NÃO são cartão (spec 0011), e é zero quando só há cartão.
 //
 // O total vem junto, calculado no servidor, para que a tela não some centavos
 // no cliente — soma em dois lugares é divergência esperando acontecer.

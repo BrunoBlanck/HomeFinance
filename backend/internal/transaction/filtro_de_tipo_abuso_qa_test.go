@@ -812,13 +812,15 @@ func TestQARepeticaoDisfarcadaContinuaSendo400(t *testing.T) {
 		"encoding-diferente-na-1a":  "%6BindGroup=expense&kindGroup=income",
 		"as-duas-encodadas":         "%6bindGroup=expense&%6BindGroup=investment",
 		"separadas-por-outra-chave": "kindGroup=expense&accountId=acc-1&kindGroup=income",
-		"separadas-pelo-month":      "kindGroup=expense&month=2026-09&kindGroup=income",
-		"tres-ocorrencias":          "kindGroup=expense&kindGroup=expense&kindGroup=expense",
-		"quatro-com-invalido":       "kindGroup=all&kindGroup=expense&kindGroup=income&kindGroup=transfer",
-		"vazia-primeiro":            "kindGroup=&kindGroup=expense",
-		"duas-vazias":               "kindGroup=&kindGroup=",
-		"sem-igual-e-com-valor":     "kindGroup&kindGroup=expense",
-		"com-lixo-junto":            "kindGroup=expense&kindGroup=" + url.QueryEscape(lixoSQL),
+		// `limit`, e não `month`: a URL base já tem o mês, e desde a spec 0011
+		// repeti-lo é outro 400, no campo dele.
+		"separadas-pelo-limit":  "kindGroup=expense&limit=50&kindGroup=income",
+		"tres-ocorrencias":      "kindGroup=expense&kindGroup=expense&kindGroup=expense",
+		"quatro-com-invalido":   "kindGroup=all&kindGroup=expense&kindGroup=income&kindGroup=transfer",
+		"vazia-primeiro":        "kindGroup=&kindGroup=expense",
+		"duas-vazias":           "kindGroup=&kindGroup=",
+		"sem-igual-e-com-valor": "kindGroup&kindGroup=expense",
+		"com-lixo-junto":        "kindGroup=expense&kindGroup=" + url.QueryEscape(lixoSQL),
 	}
 	for nome, query := range casos {
 		t.Run(nome, func(t *testing.T) {
@@ -876,48 +878,74 @@ func TestQAUmaOcorrenciaVaziaContinuaSendoTudo(t *testing.T) {
 	}
 }
 
-// A assimetria da entrega, medida em vez de deduzida: `month`, `accountId`,
-// `limit` e `cursor` AINDA usam `url.Values.Get` na MESMA rota.
+// A regra vale para TODO parâmetro de GET /transactions e GET /transfers: a
+// dívida de HPP do ROADMAP, paga na spec 0011. Antes o primeiro valor vencia em
+// silêncio em `month`, `accountId`, `limit` e `cursor`.
 //
-// O teste fixa o que isso significa hoje, para que a dívida do ROADMAP seja
-// conferível: repetir `month` sob um `kindGroup` válido **não** cruza casa,
-// **não** faz lista e resumo discordarem (os dois leem o mesmo valor) e **não**
-// aplica dois recortes — vence o primeiro, em silêncio. O dano é a URL
-// significar coisas diferentes para leitores diferentes, e é por isso que
-// `month` é o melhor candidato à próxima adoção: é o único dos quatro que
-// troca QUAL dinheiro aparece.
-//
-// Se um dia repetir `month` passar a devolver a janela do SEGUNDO valor, ou a
-// fazer o resumo falar de um mês e a lista de outro, este teste cai.
-func TestQAAssimetriaDosOutrosParametrosNaoCruzaCasaNemDivergeHoje(t *testing.T) {
+// Cada parâmetro é repetido nas três formas: valores diferentes, iguais, e a
+// segunda ocorrência vazia. Os três são o mesmo 400, no campo repetido, sem ir
+// ao banco e sem ecoar valor.
+func TestTodoParametroRepetidoE400SemConsultarNada(t *testing.T) {
 	t.Parallel()
 
-	amb := novoHTTPAmbiente(t)
-	amb.conta(minhaCasa, "acc-1", "Conta", account.KindChecking)
-	amb.conta(outraCasa, "acc-alheia", "Alheia", account.KindChecking)
-	amb.lancamento(minhaCasa, "acc-1", transaction.KindExpense, "Setembro", 30_00, 9)
-	amb.repo.semear(transaction.Transaction{
-		HouseholdID: minhaCasa, AccountID: "acc-1", Kind: transaction.KindExpense,
-		AmountCents: 77_00, Description: "Outubro",
-		OccurredOn: civil.MustNew(2026, 10, 9), CompetenceMonth: "2026-10",
-	})
-	amb.lancamento(outraCasa, "acc-alheia", transaction.KindExpense, "Da vizinha", 99_00, 9)
+	rotas := map[string]map[string][2]string{
+		"/transactions": {
+			"month":      {"2026-09", "2026-10"},
+			"accountId":  {"acc-1", "acc-alheia"},
+			"kindGroup":  {"expense", "income"},
+			"categoryId": {"cat-segredo-1", "cat-segredo-2"},
+			"limit":      {"11", "12"},
+			"cursor":     {"cursor-um", "cursor-dois"},
+		},
+		"/transfers": {
+			"month":                {"2026-09", "2026-10"},
+			"accountId":            {"acc-1", "acc-alheia"},
+			"counterpartAccountId": {"acc-2", "acc-alheia"},
+			"limit":                {"11", "12"},
+			"cursor":               {"cursor-um", "cursor-dois"},
+		},
+		"/card/transactions": {
+			"month":         {"2026-09", "2026-10"},
+			"kind":          {"expense", "income"},
+			"categoryId":    {"cat-segredo-1", "cat-segredo-2"},
+			"uncategorized": {"true", "false"},
+			"limit":         {"11", "12"},
+			"cursor":        {"cursor-um", "cursor-dois"},
+		},
+	}
+	for rota, params := range rotas {
+		for nome, v := range params {
+			for forma, segunda := range map[string]string{"diferentes": v[1], "iguais": v[0], "segunda-vazia": ""} {
+				t.Run(rota+"/"+nome+"/"+forma, func(t *testing.T) {
+					t.Parallel()
 
-	setembro := amb.chamar(t, minhaCasa, http.MethodGet,
-		"/transactions?month=2026-09&kindGroup=expense", "", amb.handler.List)
-	require.Equal(t, http.StatusOK, setembro.Code)
+					amb := novoHTTPAmbiente(t)
+					amb.conta(minhaCasa, "acc-1", "Conta", account.KindChecking)
+					h := map[string]http.HandlerFunc{
+						"/transactions":      amb.handler.List,
+						"/transfers":         amb.handler.ListTransfers,
+						"/card/transactions": amb.handler.ListCard,
+					}[rota]
 
-	repetido := amb.chamar(t, minhaCasa, http.MethodGet,
-		"/transactions?month=2026-09&month=2026-10&kindGroup=expense", "", amb.handler.List)
-	require.Equal(t, http.StatusOK, repetido.Code, repetido.Body.String())
-	assert.JSONEq(t, setembro.Body.String(), repetido.Body.String(),
-		"hoje vence o PRIMEIRO month, e lista e resumo leem o mesmo valor — sem divergência interna")
-	assert.NotContains(t, repetido.Body.String(), "Da vizinha", "nenhuma repetição cruza a casa")
-	assert.NotContains(t, repetido.Body.String(), "Outubro")
+					q := url.Values{}
+					if nome != "month" {
+						q.Set("month", "2026-09")
+					}
+					q[nome] = []string{v[0], segunda}
+					rec := amb.chamar(t, minhaCasa, http.MethodGet, rota+"?"+q.Encode(), "", h)
 
-	// `accountId` da vizinha, repetido, continua 404 — não vira lista vazia
-	// nem oráculo de existência.
-	alheia := amb.chamar(t, minhaCasa, http.MethodGet,
-		"/transactions?month=2026-09&accountId=acc-alheia&accountId=acc-1&kindGroup=expense", "", amb.handler.List)
-	assert.Equal(t, http.StatusNotFound, alheia.Code, alheia.Body.String())
+					require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+					codigo, campos := corpoDeErro(t, rec)
+					assert.Equal(t, httpserver.CodeValidationFailed, codigo)
+					require.Len(t, campos, 1)
+					assert.Contains(t, campos[nome], "uma única vez")
+					assert.NotContains(t, rec.Body.String(), v[0], "o valor recebido não volta")
+
+					assert.Zero(t, amb.repo.listagens)
+					assert.Empty(t, amb.repo.resumosPedidos)
+					assert.Zero(t, amb.categorias.listadas)
+				})
+			}
+		}
+	}
 }

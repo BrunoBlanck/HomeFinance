@@ -19,6 +19,10 @@ export type Escolha = {
    *  conta…" numa linha que TINHA contraparte sugerida — é o que revela o
    *  segundo seletor e o que torna `contraparteId` obrigatória. */
   outraConta?: boolean | undefined
+  /** `true` quando o servidor recusou a linha por já existir o lançamento na
+   *  outra conta e a pessoa mandou registrar assim mesmo. Só vale com
+   *  `transfer`: qualquer outra escolha nasce sem ele. */
+  mesmoAssim?: boolean | undefined
 }
 
 export type Escolhas = Readonly<Record<string, Escolha>>
@@ -61,6 +65,8 @@ export function categoriaEfetiva(linha: ImportRow, escolhas: Escolhas): string |
  *  Recusas deliberadas, cada uma para não transformar um engano da tela num
  *  400 que derruba o lote inteiro:
  *
+ *  - `allowDuplicate` só acompanha `transfer`, e só como `true`: em outra ação
+ *    o campo presente é 400, até com `false`;
  *  - linha do bloco "ficam de fora" **nunca** vira decisão — ela não tem ação
  *    permitida, e citá-la é 400;
  *  - ação fora de `allowedActions` é descartada aqui, antes de virar
@@ -83,7 +89,9 @@ export function montarDecisoes(linhas: readonly ImportRow[], escolhas: Escolhas)
     const categoriaId = acao === 'import' ? categoriaAEnviar(linha, escolha) : undefined
     const contraparteId = acao === 'transfer' ? escolha?.contraparteId : undefined
 
-    const ehExcecao = acao !== linha.defaultAction || categoriaId !== undefined
+    const mesmoAssim = acao === 'transfer' && escolha?.mesmoAssim === true
+
+    const ehExcecao = acao !== linha.defaultAction || categoriaId !== undefined || mesmoAssim
     if (!ehExcecao) continue
 
     decisoes.push({
@@ -91,6 +99,7 @@ export function montarDecisoes(linhas: readonly ImportRow[], escolhas: Escolhas)
       action: acao,
       ...(categoriaId !== undefined ? { categoryId: categoriaId } : {}),
       ...(contraparteId ? { counterpartAccountId: contraparteId } : {}),
+      ...(mesmoAssim ? { allowDuplicate: true } : {}),
     })
   }
 
@@ -139,6 +148,9 @@ export type ContagemDaRevisao = {
   restaurados: number
   /** Pares de transferência a criar (cada par conta 1). */
   transferencias: number
+  /** Pagamentos de fatura a registrar. Também são um par, mas é despesa, e a
+   *  pessoa os escolheu com essa palavra. */
+  pagamentos: number
   /** Linhas vinculadas a uma transferência que já existia (`link`): não criam
    *  lançamento, não entram em `vaoEntrar` nem em `ignorados`. */
   vinculadas: number
@@ -158,6 +170,7 @@ export function contarRevisao(linhas: readonly ImportRow[], escolhas: Escolhas):
     ignorados: 0,
     restaurados: 0,
     transferencias: 0,
+    pagamentos: 0,
     vinculadas: 0,
     bloqueadas: 0,
   }
@@ -179,7 +192,10 @@ export function contarRevisao(linhas: readonly ImportRow[], escolhas: Escolhas):
     }
 
     contagem.vaoEntrar += 1
-    if (acao === 'transfer') contagem.transferencias += 1
+    if (acao === 'transfer') {
+      if (linha.status === 'pagamento_de_fatura') contagem.pagamentos += 1
+      else contagem.transferencias += 1
+    }
     if (acao === 'import' && linha.status === 'duplicado_excluido') contagem.restaurados += 1
   }
 
@@ -242,6 +258,13 @@ export function nuanceDaConfirmacao(contagem: ContagemDaRevisao): string {
       contagem.transferencias === 1
         ? '1 transferência'
         : `${contagem.transferencias} transferências`,
+    )
+  }
+  if (contagem.pagamentos > 0) {
+    partes.push(
+      contagem.pagamentos === 1
+        ? '1 pagamento de fatura'
+        : `${contagem.pagamentos} pagamentos de fatura`,
     )
   }
   if (contagem.vinculadas > 0) {

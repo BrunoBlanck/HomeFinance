@@ -186,6 +186,7 @@ func TestCodigosDeErroBatemComOEnumDoContrato(t *testing.T) {
 		httpserver.CodeImportPasswordRequired, httpserver.CodeImportPasswordInvalid,
 		httpserver.CodeImportFormatUnknown, httpserver.CodeImportFormatAmbiguous,
 		httpserver.CodeImportTargetMismatch, httpserver.CodeImportFileRejected,
+		httpserver.CodeImportTransferAlreadyRecorded,
 	}
 	assert.ElementsMatch(t, naSpec, noCodigo, "ErrorCode do contrato e as constantes do pacote divergiram")
 }

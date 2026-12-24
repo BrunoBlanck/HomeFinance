@@ -118,9 +118,18 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    expect(await screen.findByRole('heading', { name: 'Contas' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Contas' })).toBeInTheDocument()
     expect(await screen.findByText('Conta Corrente')).toBeInTheDocument()
-    expect(screen.getByText('Cartão')).toBeInTheDocument()
+
+    // Duas seções, cada linha só na sua (spec 0011).
+    const contas = screen.getByRole('region', { name: 'Contas' })
+    const cartoes = screen.getByRole('region', { name: 'Cartões de crédito' })
+    expect(within(contas).getByText('Conta Corrente')).toBeInTheDocument()
+    expect(within(contas).queryByText('Cartão')).not.toBeInTheDocument()
+    expect(
+      within(cartoes).getByRole('row', { name: /Cartão R\$\s800,00 negativos/ }),
+    ).toBeInTheDocument()
+    expect(within(cartoes).queryByText('Conta Corrente')).not.toBeInTheDocument()
 
     // Saldo negativo aparece com SINAL, não só com cor — cor sozinha é
     // invisível para daltônico e some numa impressão.
@@ -128,8 +137,38 @@ describe('AccountsScreen', () => {
     expect(screen.getByText('1.500,00')).toBeInTheDocument()
 
     // O total vem do servidor e é uma linha de rodapé de tabela.
+    // `getByRole` exige UM: a seção de cartões não tem total nenhum.
     const rodape = screen.getByRole('row', { name: /Total/ })
+    expect(within(contas).getByRole('row', { name: /Total das contas/ })).toBe(rodape)
     expect(within(rodape).getByText('700,00')).toBeInTheDocument()
+  })
+
+  it('casa vazia mostra um convite só; sem cartão, a segunda seção oferece criar um', async () => {
+    const user = userEvent.setup()
+    let itens: unknown[] = []
+    rotearApi({
+      'GET /me': () => jsonResponse(200, SESSAO),
+      'GET /accounts?includeArchived=false': () =>
+        jsonResponse(200, { items: [], totalBalanceCents: 0 }),
+      'GET /accounts?includeArchived=true': () =>
+        jsonResponse(200, { items: itens, totalBalanceCents: 0 }),
+    })
+    renderContas()
+
+    await screen.findByText('Nenhuma conta ainda.')
+    expect(screen.queryByRole('heading', { name: 'Cartões de crédito' })).not.toBeInTheDocument()
+
+    itens = [conta()]
+    await user.click(screen.getByLabelText('Mostrar arquivadas'))
+    expect(await screen.findByText('Nenhum cartão de crédito cadastrado.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Criar cartão' }))
+    expect(await screen.findByLabelText('Tipo')).toHaveValue('credit_card')
+
+    // `Nova conta` volta ao tipo padrão: o prefill do cartão não gruda.
+    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    await user.click(screen.getByRole('button', { name: 'Nova conta' }))
+    expect(await screen.findByLabelText('Tipo')).toHaveValue('checking')
   })
 
   it('põe o foco no título e define o título do documento', async () => {
@@ -139,7 +178,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    const titulo = await screen.findByRole('heading', { name: 'Contas' })
+    const titulo = await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await waitFor(() => expect(titulo).toHaveFocus())
     expect(document.title).toBe('Contas · HomeFinance')
   })
@@ -173,7 +212,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
 
     expect(await screen.findByRole('heading', { name: 'Nova conta' })).toBeInTheDocument()
@@ -208,7 +247,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -240,7 +279,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
     await user.type(screen.getByLabelText('Nome'), 'Conta Corrente')
@@ -376,7 +415,8 @@ describe('AccountsScreen', () => {
     expect(tabela.getByText('Nubank')).toBeInTheDocument()
     // No cartão, os dias configurados aparecem junto: é o que diz à pessoa se a
     // importação da fatura vai sugerir as datas ou adivinhá-las.
-    expect(tabela.getByText('C6 · fecha dia 3 · vence dia 10')).toBeInTheDocument()
+    const cartoes = within(screen.getByRole('table', { name: /Cartões de crédito da casa/ }))
+    expect(cartoes.getByText('C6 · fecha dia 3 · vence dia 10')).toBeInTheDocument()
     // `other` é o default de quem não informou — escrever "Outras" em toda
     // linha seria ruído, não informação.
     expect(tabela.queryByText('Outras')).not.toBeInTheDocument()
@@ -391,7 +431,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -425,7 +465,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -449,7 +489,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -474,7 +514,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -513,7 +553,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -601,7 +641,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -628,7 +668,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 
@@ -727,7 +767,7 @@ describe('AccountsScreen', () => {
     })
     renderContas()
 
-    await screen.findByRole('heading', { name: 'Contas' })
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
     await user.click(screen.getByRole('button', { name: 'Nova conta' }))
     await screen.findByRole('heading', { name: 'Nova conta' })
 

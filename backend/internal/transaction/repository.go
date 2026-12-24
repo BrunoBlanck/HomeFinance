@@ -25,6 +25,10 @@ type Cursor struct {
 
 // ListFilter descreve a janela da listagem. Campo vazio = sem filtro.
 type ListFilter struct {
+	// Scope é o lado da listagem e é OBRIGATÓRIO (spec 0011): vazio é
+	// ErrMissingAccountScope, nunca "os dois lados".
+	Scope AccountScope
+
 	// CompetenceMonth é "YYYY-MM" e filtra por COMPETÊNCIA, não por caixa:
 	// é o mês que o usuário vê na tela (a compra de cartão aparece no mês da
 	// fatura).
@@ -52,6 +56,11 @@ type ListFilter struct {
 	// `investment` exige InvestmentCategoryIDs não vazio; `income` e
 	// `expense` o usam para EXCLUIR o que está marcado. Ver
 	// InvestmentCategoryIDs abaixo.
+	//
+	// Em ScopeLedger, `expense` INCLUI os pagamentos de fatura, `transfer` os
+	// exclui e `card_payment` traz só eles. Em ScopeCard não há pagamento:
+	// `card_payment` é ErrUnknownKindGroup e `expense` é o kind cru — com
+	// InvestmentCategoryIDs vazio, inclusive o aporte feito no cartão.
 	KindGroup string
 
 	// InvestmentCategoryIDs é o MESMO conjunto de SummaryFilter: as
@@ -82,6 +91,12 @@ type ListFilter struct {
 	// mandou.
 	CategoryIDs []string
 
+	// Uncategorized restringe às receitas e despesas SEM categoria. Perna de
+	// transferência nunca entra: ela não tem categoria por desenho, e não é
+	// pendência. Pedir junto com CategoryIDs dá conjunto vazio; a borda
+	// responde 400 antes.
+	Uncategorized bool
+
 	// Cursor, quando presente, continua de onde a página anterior parou.
 	Cursor *Cursor
 
@@ -94,20 +109,23 @@ type ListFilter struct {
 // SummaryFilter é a MESMA janela da listagem, sem paginação: o resumo tem de
 // falar exatamente do que a lista mostra.
 type SummaryFilter struct {
+	// Scope é o lado do resumo, OBRIGATÓRIO como em ListFilter.
+	Scope AccountScope
+
 	CompetenceMonth string
 	AccountID       string
 
 	// KindGroup é o grupo pedido — e **NUNCA ENTRA NO SQL DESTE RESUMO**.
 	//
 	// ISTO NÃO É UM ESQUECIMENTO, É O DESENHO. O `WHERE` do resumo é o mesmo
-	// para as CINCO opções (casa + mês + conta): `InvestedCents` e
+	// para as SEIS opções (casa + lado + mês + conta): `InvestedCents` e
 	// `RedeemedCents` não descrevem a janela — descrevem o que SAIU de
 	// `IncomeCents`/`ExpenseCents` (ADR-029e) —, e é deles que vive a frase
 	// "Fora destes números: R$ X em aportes" (spec 0006 §3.5.2). Filtrar o
 	// resumo por tipo zeraria essa explicação justamente sob `?tipo=despesas`,
 	// que é onde a omissão é maior.
 	//
-	// A distinção entre os cinco recortes acontece na PROJEÇÃO (`marked_total`
+	// A distinção entre os recortes acontece na PROJEÇÃO (`marked_total`
 	// e `marked_cnt` por kind) e na aritmética que o SERVIÇO faz sobre
 	// Summary.ByKind — nunca num predicado. Quem "consertar" isto
 	// acrescentando o grupo ao `WHERE` quebra a frase e quebra
@@ -148,6 +166,9 @@ type SummaryFilter struct {
 	// que mantém o SQL do resumo idêntico ao de antes nas requisições que não
 	// pedem categoria (TestSummaryEmiteOMesmoSQLParaOsCincoGruposDeTipo).
 	CategoryIDs []string
+
+	// Uncategorized é o MESMO filtro de janela de ListFilter.
+	Uncategorized bool
 }
 
 // CategoryListFilter é a janela da listagem POR CATEGORIA — os itens da tela
@@ -285,9 +306,12 @@ type LinkFields struct {
 //
 // Transferência não entra em IncomeCents nem em ExpenseCents (ADR-016):
 // mover dinheiro entre contas da própria casa não é receita nem despesa, e
-// contá-la dobraria o movimento do mês.
+// contá-la dobraria o movimento do mês. A exceção é o PAGAMENTO DE FATURA
+// (spec 0011): ele soma em ExpenseCents, porque as compras do cartão não estão
+// neste lado e é por ele que o dinheiro sai da conta.
 type Summary struct {
-	IncomeCents  int64
+	IncomeCents int64
+	// ExpenseCents são as despesas sem os aportes MAIS os pagamentos de fatura.
 	ExpenseCents int64
 	// NetCents = IncomeCents - ExpenseCents.
 	NetCents int64
@@ -334,7 +358,11 @@ type Summary struct {
 	// números: R$ X em aportes" (spec 0006 §3.5.2). Zerá-los sob o recorte de
 	// despesas apagaria a explicação exatamente onde a omissão é maior.
 	//
-	// Vem ordenado por `kind` (em Go, ≤ 4 itens): a ordenação do banco é a
+	// O pagamento de fatura vem em linha PRÓPRIA, com Kind = FlowCardPayment, e
+	// está FORA da linha `transfer_out`: as linhas são disjuntas e somam a
+	// janela inteira.
+	//
+	// Vem ordenado por `kind` (em Go, ≤ 5 itens): a ordenação do banco é a
 	// última diferença de dialeto que sobraria aqui (collation).
 	ByKind []SummaryKindTotals
 }
@@ -346,7 +374,8 @@ type Summary struct {
 // não podem discordar entre si — todos saem destes mesmos números, da mesma
 // leitura, do mesmo instante.
 type SummaryKindTotals struct {
-	// Kind é `income`, `expense`, `transfer_out` ou `transfer_in`.
+	// Kind é `income`, `expense`, `transfer_out`, `transfer_in` ou
+	// FlowCardPayment (que não é um kind gravado — ver a constante).
 	Kind string
 
 	// Count e TotalCents são COUNT(*) e SUM(amount_cents) do kind.
@@ -356,8 +385,8 @@ type SummaryKindTotals struct {
 	// Uncategorized conta as linhas sem categoria DESTE kind, CRU, como o
 	// `SUM(CASE WHEN category_id IS NULL …)` devolveu.
 	//
-	// ⚠️ ARMADILHA, e ela foi MEDIDA, não suposta: em `transfer_out` e
-	// `transfer_in` este número é igual a Count, e não zero — transferência
+	// ⚠️ ARMADILHA, e ela foi MEDIDA, não suposta: em `transfer_out`,
+	// `transfer_in` e FlowCardPayment este número é igual a Count, e não zero — transferência
 	// nunca tem categoria (ADR-016), então TODA perna casa com
 	// `category_id IS NULL`. Somar os quatro kinds daria "pendências" que
 	// ninguém consegue resolver, porque não há categoria para atribuir a uma
@@ -488,15 +517,22 @@ type Repository interface {
 
 	// ByID devolve o lançamento da casa. De outra casa, inexistente ou
 	// excluído são o MESMO ErrNotFound.
+	//
+	// Serve aos DOIS lados (spec 0011 §2.1): trata um recurso por id, não lista
+	// nem soma. Preenche CardPayment.
 	ByID(ctx context.Context, householdID, id string) (*Transaction, error)
 
-	// List devolve a página ordenada por (occurred_on DESC, id DESC).
+	// List devolve a página ordenada por (occurred_on DESC, id DESC), só do
+	// lado de f.Scope, com CardPayment preenchido. O lado é filtrado no SQL,
+	// antes do LIMIT: a página vem cheia mesmo com linhas dos dois lados na
+	// mesma data.
 	//
 	// Para saber se há próxima página, peça Limit+1 e descarte o excedente:
 	// o repositório não faz COUNT, que custaria uma varredura por página.
 	List(ctx context.Context, householdID string, f ListFilter) ([]Transaction, error)
 
-	// Summary agrega a MESMA janela da listagem em UMA consulta.
+	// Summary agrega a MESMA janela da listagem em UMA consulta. Escopo vazio é
+	// ErrMissingAccountScope.
 	Summary(ctx context.Context, householdID string, f SummaryFilter) (Summary, error)
 
 	// SumByAccount devolve, por conta, a soma COM SINAL dos lançamentos não
@@ -635,7 +671,10 @@ type Repository interface {
 	//
 	// Peça o teto + 1 para descobrir que ele foi ultrapassado; o repositório
 	// não conta. Usa ix_transactions_competence.
-	ListUncategorized(ctx context.Context, householdID, competenceMonth string, limit int) ([]UncategorizedRow, error)
+	//
+	// O escopo é obrigatório (vazio é ErrMissingAccountScope): reprocessar um
+	// lado nunca alcança linha do outro.
+	ListUncategorized(ctx context.Context, householdID, competenceMonth string, scope AccountScope, limit int) ([]UncategorizedRow, error)
 
 	// SetCategoryWhereNull grava a categoria nos lançamentos informados que
 	// AINDA estão sem categoria — e só neles: linha com categoria escolhida
@@ -660,6 +699,9 @@ type Repository interface {
 	// uma perna por par (a de saída); com AccountID, as pernas da conta; com
 	// CounterpartAccountID, só os grupos cuja outra perna está naquela conta.
 	// Peça Limit+1 para saber se há próxima página.
+	//
+	// Só transferência entre contas de movimentação: grupo com perna viva em
+	// cartão não aparece, em nenhum sentido (spec 0011 §3).
 	ListTransferLegs(ctx context.Context, householdID string, f TransferFilter) ([]Transaction, error)
 
 	// ByTransferGroups devolve as pernas VIVAS dos grupos informados, em
@@ -669,7 +711,8 @@ type Repository interface {
 
 	// TransferLegsOfMonth devolve TODAS as pernas vivas do mês de competência
 	// em quatro colunas, até `limit` — a matéria-prima dos totais por par,
-	// somados em Go. Peça o teto + 1 para descobrir que foi ultrapassado.
+	// somados em Go. Peça o teto + 1 para descobrir que foi ultrapassado. O
+	// mesmo universo de ListTransferLegs: sem grupo que toque cartão.
 	TransferLegsOfMonth(ctx context.Context, householdID, competenceMonth string, limit int) ([]TransferLegSummary, error)
 
 	// SumByAccountUntil é SumByAccount restrito a occurred_on <= until: a
@@ -719,6 +762,9 @@ type Repository interface {
 	// número que a pessoa confere contra o banco. A RECEITA de fatura
 	// continua entrando — é o pagamento da fatura, e virar transfer_in é o
 	// comportamento desejado (ADR-016).
+	//
+	// Lê os DOIS lados, com uma exceção: DESPESA de conta de cartão fica de
+	// fora com ou sem fatura (spec 0011 §3).
 	ListTransferCandidates(ctx context.Context, householdID, competenceMonth string, limit int) ([]TransferCandidateRow, error)
 
 	// IncomeExpenseInWindow devolve as receitas e despesas VIVAS da CASA
@@ -735,7 +781,7 @@ type Repository interface {
 	// A MESMA exclusão de ListTransferCandidates vale aqui: despesa de fatura
 	// não é espelho, porque o espelho também é convertido — e converter a
 	// perna de saída pela porta do espelho mudaria o total da fatura do mesmo
-	// jeito.
+	// jeito. E a de cartão também: despesa de cartão nunca vira transfer_out.
 	IncomeExpenseInWindow(ctx context.Context, householdID string, minDate, maxDate civil.Date, limit int) ([]TransferCandidateRow, error)
 
 	// ConvertToTransferPair converte UM par em transferência com dois UPDATEs
@@ -746,6 +792,10 @@ type Repository interface {
 	// ErrTransferConversionConflict. Nada mais muda: valor, data,
 	// competência, descrição, source, lote, external_id, dedup_key,
 	// dedup_ordinal e statement_id ficam como estão.
+	//
+	// A perna de SAÍDA leva ainda `statement_id IS NULL` e "a conta é de
+	// movimentação" no WHERE: compra de cartão nunca vira transfer_out, nem que
+	// a conta tenha trocado de tipo depois da leitura.
 	//
 	// SÓ dentro da transação: são dois comandos, e é o rollback que desfaz o
 	// primeiro quando o segundo recusa. Meia transferência gravada seria
@@ -770,6 +820,9 @@ type Repository interface {
 	// "YYYY-MM-DD"). Usa ix_transactions_competence.
 	//
 	// Conjunto VAZIO é ErrEmptyCategoryFilter, nunca "todas as categorias".
+	//
+	// Só movimentação, fixo no SQL — como ListByCategories e
+	// ListIncomeExpenseOfMonth (spec 0011 §3).
 	SumInvestmentsByMonth(ctx context.Context, householdID string, categoryIDs []string, fromMonth, toMonth string) ([]InvestmentMonthTotals, error)
 
 	// ListByCategories devolve a página dos lançamentos VIVOS do mês de

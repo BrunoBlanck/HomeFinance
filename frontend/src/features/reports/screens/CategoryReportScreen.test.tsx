@@ -56,6 +56,7 @@ function grupoSimples(
   archivedAt: string | null = null,
 ): CategoryReportGroup {
   return {
+    bucket: categoryId === null ? 'uncategorized' : 'category',
     categoryId,
     name,
     archivedAt,
@@ -76,11 +77,11 @@ function grupoSimples(
 const RELATORIO: CategoryReport = {
   month: '2026-09',
   kind: 'expense',
-  accountGroup: null,
   totalCents: 512_345,
   count: 87,
   items: [
     {
+      bucket: 'category',
       categoryId: ALIMENTACAO,
       name: 'Alimentação',
       archivedAt: null,
@@ -107,47 +108,14 @@ const RELATORIO: CategoryReport = {
 const RECEITAS: CategoryReport = {
   month: '2026-09',
   kind: 'income',
-  accountGroup: null,
   totalCents: 800_000,
   count: 2,
   items: [grupoSimples('0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d09', 'Salário', 800_000, 2, 10_000)],
 }
 
-/** Os dois recortes de conta de RELATORIO (ADR-032): crédito + débito fecham
- *  o total de todas as contas — 2.000,00 + 3.123,45 = 5.123,45 e 15 + 72 = 87.
- *  A relação é do servidor; aqui ela só existe para o teste não mentir. */
-const CREDITO: CategoryReport = {
-  month: '2026-09',
-  kind: 'expense',
-  accountGroup: 'credit',
-  totalCents: 200_000,
-  count: 15,
-  items: [
-    grupoSimples(ALIMENTACAO, 'Alimentação', 150_000, 10, 7500),
-    grupoSimples(LAZER, 'Lazer', 50_000, 5, 2500),
-  ],
-}
-
-const DEBITO: CategoryReport = {
-  month: '2026-09',
-  kind: 'expense',
-  accountGroup: 'debit',
-  totalCents: 312_345,
-  count: 72,
-  items: [
-    grupoSimples(MORADIA, 'Moradia', 120_000, 10, 3841),
-    grupoSimples(TRANSPORTE, 'Transporte', 80_000, 8, 2561),
-    grupoSimples(ALIMENTACAO, 'Alimentação', 60_000, 10, 1921),
-    grupoSimples(SAUDE, 'Saúde', 30_000, 4, 960),
-    grupoSimples(EDUCACAO, 'Educação', 10_000, 3, 320),
-    grupoSimples(null, null, 12_345, 37, 397),
-  ],
-}
-
 const VAZIO: CategoryReport = {
   month: '2026-09',
   kind: 'expense',
-  accountGroup: null,
   totalCents: 0,
   count: 0,
   items: [],
@@ -156,7 +124,6 @@ const VAZIO: CategoryReport = {
 const SO_SEM_CATEGORIA: CategoryReport = {
   month: '2026-09',
   kind: 'expense',
-  accountGroup: null,
   totalCents: 30_000,
   count: 4,
   items: [grupoSimples(null, null, 30_000, 4, 10_000)],
@@ -191,25 +158,12 @@ function rotearApi(relatorio: Relatorio = RELATORIO) {
   })
 }
 
-/** Roteia pelo par `kind × accountGroup`, como o servidor: é o que faz um
- *  teste de troca ver o quadro do recorte certo — e não o de todas as contas
- *  servido a partir do cache por uma chave de query que ignorasse o recorte. */
-function rotearPorRecorte(vazio = false) {
-  rotearApi((url) => {
-    const kind = url.searchParams.get('kind')
-    const recorte = url.searchParams.get('accountGroup')
-    if (vazio) {
-      return jsonResponse(200, {
-        ...VAZIO,
-        kind: kind ?? 'expense',
-        accountGroup: recorte,
-      })
-    }
-    if (kind === 'income') return jsonResponse(200, RECEITAS)
-    if (recorte === 'credit') return jsonResponse(200, CREDITO)
-    if (recorte === 'debit') return jsonResponse(200, DEBITO)
-    return jsonResponse(200, RELATORIO)
-  })
+/** Roteia pelo `kind`, como o servidor: é o que faz um teste de troca ver o
+ *  quadro da natureza certa. */
+function rotearPorNatureza() {
+  rotearApi((url) =>
+    jsonResponse(200, url.searchParams.get('kind') === 'income' ? RECEITAS : RELATORIO),
+  )
 }
 
 function pedidosDoRelatorio(): URL[] {
@@ -223,12 +177,12 @@ function renderRelatorio(caminho = '/relatorios/categorias?mes=2026-09') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   )
-  return { router, queryClient }
+  return { router, queryClient, unmount }
 }
 
 /** As células VISÍVEIS de uma linha, sem o texto que só o leitor de tela lê. */
@@ -268,7 +222,9 @@ describe('CategoryReportScreen', () => {
     const titulo = await screen.findByRole('heading', { level: 1, name: 'Gastos por categoria' })
     expect(document.title).toBe('Gastos por categoria · HomeFinance')
     expect(titulo).toHaveFocus()
-    expect(screen.getByText('Para onde foi o dinheiro em setembro.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Para onde foi o dinheiro que saiu das contas em setembro.'),
+    ).toBeInTheDocument()
     // E o item de navegação leva a ela e fica marcado.
     expect(screen.getByRole('link', { name: 'Relatórios' })).toHaveAttribute('aria-current', 'page')
   })
@@ -423,17 +379,25 @@ describe('CategoryReportScreen', () => {
   })
 
   it('o que estava aberto não vaza para o quadro de outra natureza', async () => {
-    rotearPorRecorte()
+    // O MESMO grupo, com as mesmas filhas, nas duas naturezas: só o quadro muda.
+    rotearApi((url) =>
+      jsonResponse(200, {
+        ...RELATORIO,
+        kind: url.searchParams.get('kind') === 'income' ? 'income' : 'expense',
+      }),
+    )
     renderRelatorio()
 
     await userEvent.click(await screen.findByRole('button', { name: 'Alimentação' }))
     expect(screen.getByText('Mercado')).toBeInTheDocument()
 
-    await userEvent.selectOptions(screen.getByLabelText('Natureza'), 'despesas-credito')
-    await screen.findByRole('heading', { level: 1, name: 'Gastos no crédito por categoria' })
-    // O quadro do crédito tem Alimentação, e ela não herda a abertura do
-    // quadro anterior — nem as subcategorias dele.
-    await waitFor(() => expect(screen.queryByText('Mercado')).not.toBeInTheDocument())
+    await userEvent.selectOptions(screen.getByLabelText('Natureza'), 'receitas')
+    await screen.findByRole('heading', { level: 1, name: 'Receitas por categoria' })
+    expect(await screen.findByRole('button', { name: 'Alimentação' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+    expect(screen.queryByText('Mercado')).not.toBeInTheDocument()
   })
 
   it('categoria arquivada aparece com o sufixo, e com o valor inteiro', async () => {
@@ -494,7 +458,7 @@ describe('CategoryReportScreen', () => {
   })
 
   it('em receitas o atalho leva `tipo=receitas` — a natureza nunca se mistura', async () => {
-    rotearPorRecorte()
+    rotearPorNatureza()
     renderRelatorio('/relatorios/categorias?mes=2026-09&natureza=receitas')
 
     await screen.findByRole('heading', { level: 1, name: 'Receitas por categoria' })
@@ -566,17 +530,14 @@ describe('CategoryReportScreen', () => {
     await screen.findByRole('table', { name: /Gastos por categoria/ })
     const seletor = screen.getByLabelText('Natureza')
     expect(seletor).toHaveValue('despesas')
-    // Sem placeholder: sempre há valor. Quatro opções, nesta ordem — os dois
-    // recortes de conta ficam entre "Despesas" e "Receitas" porque SÃO
-    // despesas (ADR-032).
+    // Sem placeholder: sempre há valor. Duas opções: o cartão tem relatório próprio
+    // (spec 0011).
     expect(
       within(seletor)
         .getAllByRole('option')
         .map((o) => [o.getAttribute('value'), o.textContent]),
     ).toEqual([
       ['despesas', 'Despesas'],
-      ['despesas-credito', 'Despesas no crédito'],
-      ['despesas-debito', 'Despesas no débito'],
       ['receitas', 'Receitas'],
     ])
 
@@ -602,210 +563,49 @@ describe('CategoryReportScreen', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({ mes: '2026-09' }))
   })
 
-  /** ADR-032: "Despesas no crédito" e "Despesas no débito" NÃO são naturezas —
-   *  são recortes de conta da mesma natureza `expense`. A URL guarda a palavra
-   *  (`?natureza=despesas-credito`) e a tela a traduz para `kind=expense` +
-   *  `accountGroup=credit`; nada de `accountGroup` viaja pela URL. */
-  it('Despesas no crédito: URL com a palavra, query com kind=expense e accountGroup=credit', async () => {
-    rotearPorRecorte()
-    const user = userEvent.setup()
-    const { router } = renderRelatorio()
-
-    await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
-    await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas-credito')
-
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        mes: '2026-09',
-        natureza: 'despesas-credito',
-      }),
-    )
-    // A copy inteira acompanha: título, apoio, `document.title`, caption.
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'Gastos no crédito por categoria' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('Para onde foi o dinheiro do cartão de crédito em setembro.'),
-    ).toBeInTheDocument()
-    expect(document.title).toBe('Gastos no crédito por categoria · HomeFinance')
-    expect(
-      await screen.findByRole('table', {
-        name: 'Gastos no crédito por categoria em setembro de 2026',
-      }),
-    ).toBeInTheDocument()
-
-    // A requisição: `kind=expense` E `accountGroup=credit`, uma vez cada.
-    const pedido = pedidosDoRelatorio().at(-1)
-    expect(pedido?.searchParams.get('month')).toBe('2026-09')
-    expect(pedido?.searchParams.get('kind')).toBe('expense')
-    expect(pedido?.searchParams.getAll('accountGroup')).toEqual(['credit'])
-    expect(pedido?.search).not.toContain('natureza')
-
-    // E o quadro é o do RECORTE (2.000,00 em 15), não o de todas as contas.
-    const resumo = (await screen.findByText(/em 15 lançamentos/)).closest('p') as HTMLElement
-    // (`Intl` separa "R$" do número com NBSP; o escape explícito é para o
-    // caractere não virar espaço comum numa edição e o teste passar a mentir.)
-    expect(resumo.textContent?.replace(/\u00a0/g, ' ')).toContain('R$ 2.000,00')
-    expect(screen.queryByRole('row', { name: /^Moradia/ })).not.toBeInTheDocument()
-  })
-
-  it('Despesas no débito: accountGroup=debit, e voltar para Despesas apaga o recorte', async () => {
-    rotearPorRecorte()
-    const user = userEvent.setup()
-    const { router } = renderRelatorio()
-
-    await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
-    const seletor = screen.getByLabelText('Natureza')
-    seletor.focus()
-    await user.selectOptions(seletor, 'despesas-debito')
-
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        mes: '2026-09',
-        natureza: 'despesas-debito',
-      }),
-    )
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'Gastos no débito por categoria' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText('Para onde foi o dinheiro que saiu direto das contas em setembro.'),
-    ).toBeInTheDocument()
-    expect(document.title).toBe('Gastos no débito por categoria · HomeFinance')
-    expect(
-      await screen.findByRole('table', {
-        name: 'Gastos no débito por categoria em setembro de 2026',
-      }),
-    ).toBeInTheDocument()
-    await waitFor(() =>
-      expect(pedidosDoRelatorio().at(-1)?.searchParams.getAll('accountGroup')).toEqual(['debit']),
-    )
-    expect(pedidosDoRelatorio().at(-1)?.searchParams.get('kind')).toBe('expense')
-    // O quadro do débito: 3.123,45 em 72, com o "Sem categoria" que só está lá.
-    const resumo = (await screen.findByText(/em 72 lançamentos/)).closest('p') as HTMLElement
-    expect(resumo.textContent?.replace(/\u00a0/g, ' ')).toContain('R$ 3.123,45')
-    expect(linhaPorNome(/^Sem categoria/)).toBeInTheDocument()
-    // Trocar recorte é trocar busca, não remontar: o foco fica no seletor.
-    expect(screen.getByLabelText('Natureza')).toHaveFocus()
-
-    // De volta a Despesas (todas as contas): a chave some da URL e o
-    // `accountGroup` some da query — nunca `accountGroup=` vazio.
-    await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas')
-    await waitFor(() => expect(router.state.location.search).toEqual({ mes: '2026-09' }))
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'Gastos por categoria' }),
-    ).toBeInTheDocument()
-    const pedido = pedidosDoRelatorio().at(-1)
-    expect(pedido?.searchParams.get('kind')).toBe('expense')
-    expect(pedido?.searchParams.has('accountGroup')).toBe(false)
-    expect(pedido?.search).not.toContain('accountGroup')
-
-    // E Receitas continua sem recorte: `kind=income`, sem `accountGroup`.
-    await user.selectOptions(screen.getByLabelText('Natureza'), 'receitas')
-    await waitFor(() =>
-      expect(pedidosDoRelatorio().at(-1)?.searchParams.get('kind')).toBe('income'),
-    )
-    expect(pedidosDoRelatorio().at(-1)?.searchParams.has('accountGroup')).toBe(false)
-    for (const url of pedidosDoRelatorio()) {
-      // Em NENHUM pedido o recorte foi repetido ou mandado vazio.
-      expect(url.searchParams.getAll('accountGroup').length).toBeLessThanOrEqual(1)
-      expect(url.search).not.toContain('accountGroup=&')
-      expect(url.search.endsWith('accountGroup=')).toBe(false)
+  /** Os recortes que saíram com a spec 0011, os valores da API e a chave
+   *  repetida (que chega como array) abrem em Despesas, e nada deles vai à API. */
+  it('natureza antiga, da API ou repetida na URL cai em despesas', async () => {
+    rotearPorNatureza()
+    for (const natureza of [
+      'despesas-credito',
+      'despesas-debito',
+      'credit',
+      'despesas&natureza=receitas',
+    ]) {
+      fetchMock.mockClear()
+      const { unmount } = renderRelatorio(`/relatorios/categorias?mes=2026-09&natureza=${natureza}`)
+      await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
+      expect(screen.getByLabelText('Natureza')).toHaveValue('despesas')
+      for (const url of pedidosDoRelatorio()) {
+        expect(url.search).toBe('?month=2026-09&kind=expense')
+      }
+      unmount()
     }
   })
 
-  it('trocar o recorte MANTÉM o quadro: sem esqueleto, com aria-busy', async () => {
-    const credito: { liberar?: (resposta: Response) => void } = {}
-    rotearApi((url) => {
-      if (url.searchParams.get('accountGroup') === 'credit') {
-        return new Promise<Response>((resolver) => {
-          credito.liberar = resolver
-        })
-      }
-      return jsonResponse(200, RELATORIO)
+  /** Os dois têm `categoryId: null`, e são coisas diferentes: um é pendência, o
+   *  outro é despesa sem categoria possível (spec 0011 (g)). */
+  it('pagamento de fatura e "Sem categoria" são duas linhas, com dois links', async () => {
+    rotearApi({
+      ...RELATORIO,
+      totalCents: 40_000,
+      count: 5,
+      items: [
+        { ...grupoSimples(null, null, 30_000, 1, 7500), bucket: 'card_payment' },
+        grupoSimples(null, null, 10_000, 4, 2500),
+      ],
     })
-    const user = userEvent.setup()
     renderRelatorio()
 
-    await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
-    await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas-credito')
-
-    // A copy já é a do recorte (vem da URL), mas o quadro de todas as contas
-    // continua na tela, apagado e ocupado — `keepPreviousData` vale aqui como
-    // na troca de mês.
-    await screen.findByRole('heading', { level: 1, name: 'Gastos no crédito por categoria' })
-    await waitFor(() => expect(document.querySelector('[data-atualizando]')).toBeTruthy())
-    expect(document.querySelector('[data-atualizando]')).toHaveAttribute('aria-busy', 'true')
-    expect(linhaPorNome(/^Moradia/)).toBeInTheDocument()
-    expect(screen.queryByText(/^Carregando/)).not.toBeInTheDocument()
-
-    credito.liberar?.(jsonResponse(200, CREDITO))
-    await waitFor(() => expect(document.querySelector('[data-atualizando]')).toBeNull())
-    expect(screen.queryByRole('row', { name: /^Moradia/ })).not.toBeInTheDocument()
-    expect(linhaPorNome(/^Lazer/)).toBeInTheDocument()
-  })
-
-  it('a URL com o recorte abre direto nele, com a copy do vazio por natureza', async () => {
-    rotearPorRecorte(true)
-    renderRelatorio('/relatorios/categorias?mes=2026-09&natureza=despesas-credito')
-
-    expect(
-      await screen.findByText('Nenhuma despesa no crédito em setembro de 2026.'),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      'Gastos no crédito por categoria',
+    const pagamento = await screen.findByRole('link', {
+      name: 'Ver os pagamentos de fatura de setembro',
+    })
+    expect(pagamento).toHaveAttribute('href', '/lancamentos?mes=2026-09&tipo=pagamentos-de-fatura')
+    expect(linhaPorNome(/^Pagamento de fatura/)).toContainElement(pagamento)
+    expect(linhaPorNome(/^Sem categoria/)).toContainElement(
+      screen.getByRole('link', { name: 'Categorizar os lançamentos sem categoria de setembro' }),
     )
-    expect(screen.getByLabelText('Natureza')).toHaveValue('despesas-credito')
-    // A descrição e a saída do vazio NÃO mudam com o recorte.
-    expect(
-      screen.getByText(
-        'O relatório aparece assim que houver lançamentos no mês — registre um em Lançamentos ou importe o extrato.',
-      ),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Importar extrato' })).toBeInTheDocument()
-
-    const user = userEvent.setup()
-    await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas-debito')
-    expect(
-      await screen.findByText('Nenhuma despesa no débito em setembro de 2026.'),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      'Gastos no débito por categoria',
-    )
-  })
-
-  /** `?natureza=despesas-credito&natureza=receitas` colado à mão chega ao
-   *  roteador como ARRAY. A allowlist descarta o array inteiro — e é isso que
-   *  garante que a tela nunca monta `accountGroup` duas vezes (400 no
-   *  servidor): a tradução parte de UMA palavra, ou de nenhuma. */
-  it('natureza repetida na URL cai em despesas, e o recorte nunca sai repetido', async () => {
-    rotearPorRecorte()
-    renderRelatorio(
-      '/relatorios/categorias?mes=2026-09&natureza=despesas-credito&natureza=receitas',
-    )
-
-    await screen.findByRole('heading', { level: 1, name: 'Gastos por categoria' })
-    expect(screen.getByLabelText('Natureza')).toHaveValue('despesas')
-    await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
-
-    const pedidos = pedidosDoRelatorio()
-    expect(pedidos.length).toBeGreaterThan(0)
-    for (const url of pedidos) {
-      expect(url.searchParams.get('kind')).toBe('expense')
-      expect(url.searchParams.getAll('accountGroup')).toEqual([])
-      expect(url.searchParams.getAll('kind')).toHaveLength(1)
-    }
-  })
-
-  it('o valor da API na URL (?natureza=credit) não vira recorte', async () => {
-    rotearPorRecorte()
-    renderRelatorio('/relatorios/categorias?mes=2026-09&natureza=credit')
-
-    await screen.findByRole('heading', { level: 1, name: 'Gastos por categoria' })
-    await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
-    for (const url of pedidosDoRelatorio()) {
-      expect(url.searchParams.has('accountGroup')).toBe(false)
-    }
   })
 
   it('natureza inválida na URL cai em despesas, e nada dela chega à API', async () => {
@@ -840,18 +640,13 @@ describe('CategoryReportScreen', () => {
 
   /** Eco divergente: a resposta veio 200, mas sob outro recorte.
    *
-   *  O contrato põe `month`, `kind` e `accountGroup` em `required` na resposta
+   *  O contrato põe `month` e `kind` em `required` na resposta
    *  exatamente para a tela não ter de adivinhar sob que rótulo está o número.
    *  Aqui ele é CONFERIDO na camada `api/`, e divergência é **erro da query** —
    *  o mesmo caminho do `isError`, que troca o `Panel` inteiro pelo alerta.
    *  Nenhum número fica sob um rótulo que não é dele (ADR-030). */
   describe('eco divergente', () => {
     const casos: { nome: string; caminho: string; resposta: CategoryReport }[] = [
-      {
-        nome: 'accountGroup: pedido credit, resposta null (todas as contas)',
-        caminho: '/relatorios/categorias?mes=2026-09&natureza=despesas-credito',
-        resposta: { ...CREDITO, accountGroup: null },
-      },
       {
         nome: 'kind: pedido expense, resposta income',
         caminho: '/relatorios/categorias?mes=2026-09',
@@ -897,16 +692,13 @@ describe('CategoryReportScreen', () => {
       const opcoes = categoryReportQueryOptions({
         mes: '2026-09',
         kind: 'expense',
-        accountGroup: 'credit',
       })
       expect(opcoes.retry).toBe(false)
     })
 
-    /** A regressão que mais importa: eco batendo nos três, tela normal. O caso
-     *  sutil é "todas as contas" — o pedido OMITE `accountGroup` e a resposta
-     *  ecoa `null`; comparar cru acusaria divergência em toda carga da tela. */
-    it('eco batendo: null da resposta é o "todas as contas" do filtro, e o quadro aparece', async () => {
-      rotearPorRecorte()
+    /** A regressão que mais importa: eco batendo, tela normal, nas duas naturezas. */
+    it('eco batendo: o quadro aparece', async () => {
+      rotearPorNatureza()
       const user = userEvent.setup()
       renderRelatorio()
 
@@ -914,14 +706,6 @@ describe('CategoryReportScreen', () => {
       expect(await screen.findByText(/em 87 lançamentos/)).toBeInTheDocument()
       expect(screen.queryByText('Não foi possível carregar o relatório.')).not.toBeInTheDocument()
 
-      // E com recorte de verdade, o eco `credit` também bate.
-      await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas-credito')
-      await screen.findByRole('table', {
-        name: 'Gastos no crédito por categoria em setembro de 2026',
-      })
-      expect(screen.queryByText('Não foi possível carregar o relatório.')).not.toBeInTheDocument()
-
-      // E em receitas, onde o eco muda de `kind` e mantém o `null`.
       await user.selectOptions(screen.getByLabelText('Natureza'), 'receitas')
       await screen.findByRole('table', { name: 'Receitas por categoria em setembro de 2026' })
       expect(screen.queryByText('Não foi possível carregar o relatório.')).not.toBeInTheDocument()
@@ -929,12 +713,12 @@ describe('CategoryReportScreen', () => {
 
     /** `keepPreviousData` mantém o `data` do fetch anterior VIVO durante o erro
      *  — o que salva a tela é `isError` ser a PRIMEIRA condição do render. Isto
-     *  é asserção, e não suposição: sem ela, "Moradia" e os 5.123,45 de todas
-     *  as contas ficariam sob o `<h1>` "Gastos no crédito por categoria". */
+     *  é asserção, e não suposição: sem ela, "Moradia" e os 5.123,45 de
+     *  despesas ficariam sob o `<h1>` "Receitas por categoria". */
     it('com quadro anterior na tela, nenhum número antigo sobra sob o rótulo novo', async () => {
       rotearApi((url) =>
-        url.searchParams.get('accountGroup') === 'credit'
-          ? jsonResponse(200, { ...CREDITO, accountGroup: null })
+        url.searchParams.get('kind') === 'income'
+          ? jsonResponse(200, { ...RECEITAS, kind: 'expense' })
           : jsonResponse(200, RELATORIO),
       )
       const user = userEvent.setup()
@@ -943,11 +727,11 @@ describe('CategoryReportScreen', () => {
       await screen.findByRole('table', { name: 'Gastos por categoria em setembro de 2026' })
       expect(linhaPorNome(/^Moradia/)).toBeInTheDocument()
 
-      await user.selectOptions(screen.getByLabelText('Natureza'), 'despesas-credito')
+      await user.selectOptions(screen.getByLabelText('Natureza'), 'receitas')
 
-      // O rótulo já é o do crédito (ele vem da URL, não do dado) — e é
+      // O rótulo já é o de receitas (ele vem da URL, não do dado) — e é
       // justamente por isso que o quadro anterior não pode ficar.
-      await screen.findByRole('heading', { level: 1, name: 'Gastos no crédito por categoria' })
+      await screen.findByRole('heading', { level: 1, name: 'Receitas por categoria' })
       expect(await screen.findByText('Não foi possível carregar o relatório.')).toBeInTheDocument()
       expect(screen.queryByRole('table')).not.toBeInTheDocument()
       expect(screen.queryByRole('row', { name: /^Moradia/ })).not.toBeInTheDocument()
@@ -1055,33 +839,22 @@ describe('CategoryReportScreen', () => {
     const chave = categoryReportQueryKey({
       mes: '2026-09',
       kind: 'expense',
-      accountGroup: undefined,
     })
     expect(chave[0]).toBe('transactions')
     expect(chave).toEqual([
       'transactions',
       'reports',
       'by-category',
-      { mes: '2026-09', kind: 'expense', accountGroup: undefined },
+      { mes: '2026-09', kind: 'expense' },
     ])
   })
 
-  /** O recorte é do SERVIDOR: fora da chave, "Despesas no crédito" seria
-   *  servido do cache de "Despesas". As quatro opções da tela têm de ser quatro
-   *  chaves — pelo hash que a TanStack Query usa de verdade, não por `toEqual`,
-   *  que ignora `undefined`. */
-  it('as quatro naturezas são quatro chaves de query distintas', () => {
+  it('as duas naturezas são duas chaves de query distintas', () => {
     const chaves = [
-      categoryReportQueryKey({ mes: '2026-09', kind: 'expense', accountGroup: undefined }),
-      categoryReportQueryKey({ mes: '2026-09', kind: 'expense', accountGroup: 'credit' }),
-      categoryReportQueryKey({ mes: '2026-09', kind: 'expense', accountGroup: 'debit' }),
-      categoryReportQueryKey({ mes: '2026-09', kind: 'income', accountGroup: undefined }),
+      categoryReportQueryKey({ mes: '2026-09', kind: 'expense' }),
+      categoryReportQueryKey({ mes: '2026-09', kind: 'income' }),
     ]
-    expect(new Set(chaves.map((chave) => hashKey(chave))).size).toBe(4)
-    // E a mesma opção é sempre a mesma chave — o `undefined` é estável no hash.
-    expect(
-      hashKey(categoryReportQueryKey({ mes: '2026-09', kind: 'expense', accountGroup: undefined })),
-    ).toBe(hashKey(chaves[0] as readonly unknown[]))
+    expect(new Set(chaves.map((chave) => hashKey(chave))).size).toBe(2)
   })
 
   it('o nome da categoria entra como TEXTO, nunca como marcação', async () => {

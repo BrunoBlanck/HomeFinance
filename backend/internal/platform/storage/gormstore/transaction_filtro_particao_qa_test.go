@@ -43,6 +43,7 @@ func paginarTudo(t *testing.T, s *store, casa, grupo string, marcadas []string, 
 	for voltas := 0; ; voltas++ {
 		require.Less(t, voltas, 500, "o cursor não avançou no grupo %q", grupo)
 		rows, err := s.transactions.List(t.Context(), casa, transaction.ListFilter{
+			Scope:                 transaction.ScopeLedger,
 			CompetenceMonth:       mesDoCenario,
 			KindGroup:             grupo,
 			InvestmentCategoryIDs: marcadas,

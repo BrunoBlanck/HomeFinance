@@ -261,6 +261,11 @@ func secaoCategoriaNova(b *strings.Builder) {
 
 func secaoContas(b *strings.Builder, contas []contaDoPrompt, nonce string) {
 	b.WriteString("## 6. Contas ativas\n\n")
+	// Sem esta frase, o modelo leria um pagamento de fatura na seção 8 e
+	// concluiria que falta cadastrar o cartão ou que as compras não existem.
+	// É texto do PRODUTO, e por isso fica fora da cerca.
+	b.WriteString("Cartões de crédito ficam de fora deste texto: nem a conta nem as compras deles aparecem. " +
+		"O pagamento de uma fatura aparece na seção 8 só como a saída da conta que pagou.\n\n")
 	// A cerca envolve o que a CASA escreveu — nome e palavras-chave —, e não
 	// só a seção 8. Um membro da casa que ponha uma instrução no nome de uma
 	// conta é o vetor de insider (ameaça nº 3 do modelo), e sem a cerca o
@@ -272,7 +277,7 @@ func secaoContas(b *strings.Builder, contas []contaDoPrompt, nonce string) {
 	// um prompt que os nomeia e não os tem é incoerente para quem lê.
 	fmt.Fprintf(b, "%s\n", marcadorDeAbertura(nonce))
 	if len(contas) == 0 {
-		b.WriteString("Nenhuma conta ativa cadastrada.\n")
+		b.WriteString("Nenhuma conta ativa para listar.\n")
 	} else {
 		b.WriteString("| id | nome | tipo | palavras-chave atuais |\n|---|---|---|---|\n")
 		for _, c := range contas {

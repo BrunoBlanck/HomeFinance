@@ -15,21 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Consulta agregada do painel (spec 0008, ADR-031b): `GROUP BY kind,
-// account_id` sobre a competência, com as duas colunas condicionais entrando
-// só quando a casa marca investimento.
+// Consulta agregada do painel (spec 0008, ADR-031b; spec 0011): `GROUP BY kind`
+// sobre a competência, só da movimentação e dos pagamentos de fatura, com as
+// duas colunas condicionais entrando só quando a casa marca investimento.
 //
 // O que estes testes guardam, e que um teste de RESULTADO não alcançaria:
 //
-//   - a forma do comando EMITIDO (4 colunas × 6 colunas), porque é ela que
-//     decide se `IN ()` vai ao banco — erro de sintaxe em três dialetos e
-//     `1=0` no quarto (ADR-029f);
-//   - o ORÇAMENTO de parâmetros medido, que é o motivo nº 2 de a conta estar na
-//     CHAVE e não na projeção (a forma rejeitada dava 1002, acima do piso
-//     histórico de 999 do SQLite);
-//   - a despesa de cartão SEM categoria aparecendo no total bruto, que é o
-//     motivo nº 1 (a forma rejeitada a perderia em silêncio, justo no mês em
-//     que se acabou de importar a fatura).
+//   - a forma do comando EMITIDO, porque é ela que decide se `IN ()` vai ao
+//     banco — erro de sintaxe em três dialetos e `1=0` no quarto (ADR-029f);
+//   - o ORÇAMENTO de parâmetros medido, sem nenhum id de conta.
 
 const mesDoPainel = "2026-09"
 
@@ -46,19 +40,9 @@ type cenarioDoPainel struct {
 	// casa — o MESMO conjunto que o serviço passa, vindo de uma leitura da
 	// taxonomia com as arquivadas incluídas.
 	marcadas []string
-
-	// contasDaAlheia serve à asserção de isolamento: nenhuma delas pode
-	// aparecer na agregação da casa de cá.
-	contasDaAlheia []string
 }
 
 // contaDeCartao cria uma conta de tipo credit_card direto no repositório.
-//
-// O tipo da conta NÃO entra nesta consulta — a conta é chave de agrupamento, e
-// a interseção com o conjunto de cartões é feita em Go pelo serviço, sobre a
-// lista de contas da própria casa (é por isso que id de conta nunca vai ao
-// SQL). O tipo está aqui para o cenário descrever o caso real: "a despesa do
-// cartão sem categoria".
 func contaDeCartao(t *testing.T, ctx context.Context, s *store, householdID, nome string) *account.Account {
 	t.Helper()
 
@@ -169,31 +153,27 @@ func montarCenarioDoPainel(t *testing.T, s *store) cenarioDoPainel {
 	})
 
 	return cenarioDoPainel{
-		casa:           minha.ID,
-		alheia:         alheia.ID,
-		corrente:       corrente.ID,
-		cartao:         cartao.ID,
-		marcadas:       []string{cdb.ID, resgate.ID},
-		contasDaAlheia: []string{correnteAlheia.ID, cartaoAlheio.ID},
+		casa:     minha.ID,
+		alheia:   alheia.ID,
+		corrente: corrente.ID,
+		cartao:   cartao.ID,
+		marcadas: []string{cdb.ID, resgate.ID},
 	}
 }
 
-// linhaDoPainel acha a linha (kind, conta) e falha se ela não existir — a
-// ausência de uma linha é o defeito mais silencioso desta consulta.
-func linhaDoPainel(t *testing.T, rows []dashboard.KindAccountTotals, kind, accountID string) dashboard.KindAccountTotals {
+// porFluxo indexa a agregação e falha se um fluxo vier em duas linhas.
+func porFluxo(t *testing.T, rows []dashboard.FlowTotals) map[string]dashboard.FlowTotals {
 	t.Helper()
+	out := make(map[string]dashboard.FlowTotals, len(rows))
 	for _, r := range rows {
-		if r.Kind == kind && r.AccountID == accountID {
-			return r
-		}
+		_, repetida := out[r.Flow]
+		require.Falsef(t, repetida, "fluxo %q em duas linhas", r.Flow)
+		out[r.Flow] = r
 	}
-	require.Failf(t, "linha ausente", "não há linha (%s, %s) em %+v", kind, accountID, rows)
-	return dashboard.KindAccountTotals{}
+	return out
 }
 
-// grupoDoComando devolve o trecho do SQL a partir do GROUP BY. É o que
-// distingue "a conta está na CHAVE" de "a conta está só na projeção" — e é a
-// diferença entre a forma escolhida e a rejeitada.
+// grupoDoComando devolve o trecho do SQL a partir do GROUP BY.
 func grupoDoComando(t *testing.T, sql string) string {
 	t.Helper()
 	i := strings.Index(strings.ToUpper(sql), "GROUP BY")
@@ -201,14 +181,14 @@ func grupoDoComando(t *testing.T, sql string) string {
 	return sql[i:]
 }
 
-// Forma do comando EMITIDO: 4 colunas sem categoria marcada, 6 com. E as três
+// Forma do comando EMITIDO: 3 colunas sem categoria marcada, 5 com. E as três
 // formas de "vazio" (nil, slice vazio e slice só com string vazia) produzem a
 // MESMA string, byte a byte — nenhuma delas emite `IN ()`.
 //
 // Conferido por comando emitido, e não por resultado: uma casa sem categoria
 // de investimento devolve `marked = 0` de qualquer jeito, então um teste de
 // resultado passaria igual se o `IN ()` tivesse ido ao banco.
-func TestPainelEmiteAFormaDeQuatroColunasSemCategoriaMarcada(t *testing.T) {
+func TestPainelEmiteAFormaCurtaSemCategoriaMarcada(t *testing.T) {
 	t.Parallel()
 
 	eachBackend(t, func(t *testing.T, s *store) {
@@ -219,7 +199,7 @@ func TestPainelEmiteAFormaDeQuatroColunasSemCategoriaMarcada(t *testing.T) {
 		emitido := func(t *testing.T, ids []string) comandoSQL {
 			t.Helper()
 			spy.ligar()
-			_, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, ids)
+			_, err := s.transactions.SumMonthByFlow(ctx, c.casa, mesDoPainel, ids)
 			require.NoError(t, err)
 			cmds := spy.comandosEmitidos()
 			require.Len(t, cmds, 1, "o resumo do painel é UMA consulta, sempre")
@@ -237,29 +217,20 @@ func TestPainelEmiteAFormaDeQuatroColunasSemCategoriaMarcada(t *testing.T) {
 		assert.NotContains(t, semNada.SQL, "NOT IN", "o painel não tem NOT IN: os marcados saem por CASE na projeção")
 		assert.NotContains(t, semNada.SQL, "marked_total")
 		assert.NotContains(t, semNada.SQL, "marked_cnt")
-		assert.Contains(t, semNada.SQL, "kind AS kind, account_id AS account_id, COUNT(*) AS cnt",
-			"a forma de 4 colunas é a projeção inteira, e a conta está nela")
+		assert.Contains(t, semNada.SQL, "SELECT kind AS kind, COUNT(*) AS cnt")
 		assert.NotContains(t, strings.ToUpper(semNada.SQL), "ORDER BY",
 			"sem ORDER BY: a dobra é em Go, e collation é a última diferença entre dialetos")
-		assert.Equal(t, 4, semNada.Parametros, "casa + mês + 2 kinds")
+		assert.Equal(t, 11, semNada.Parametros)
+		assert.NotContains(t, grupoDoComando(t, semNada.SQL), "account_id",
+			"a conta não é chave: o lado sai por subconsulta")
 
-		// A conta está na CHAVE, e não só na projeção: é o que segura o
-		// orçamento de parâmetros e o que faz a despesa sem categoria
-		// sobreviver (ADR-031b).
-		grupo := grupoDoComando(t, semNada.SQL)
-		assert.Contains(t, grupo, "kind")
-		assert.Contains(t, grupo, "account_id",
-			"a conta vai na chave de agrupamento, nunca como coluna condicional")
-
-		// --- com o conjunto de verdade: a forma de 6 colunas -----------------
+		// --- com o conjunto de verdade: a forma de 5 colunas -----------------
 		comIDs := emitido(t, c.marcadas)
 		assert.Contains(t, comIDs.SQL, "marked_total")
 		assert.Contains(t, comIDs.SQL, "marked_cnt",
 			"dinheiro marcado e contagem marcada saem da MESMA varredura")
-		assert.Contains(t, comIDs.SQL, "kind AS kind, account_id AS account_id, COUNT(*) AS cnt",
-			"a forma de 6 colunas é a de 4 mais duas — a constante é a mesma")
-		assert.Equal(t, 8, comIDs.Parametros,
-			"2 categorias em marked_total + 2 em marked_cnt + casa + mês + 2 kinds")
+		assert.Equal(t, 15, comIDs.Parametros,
+			"2 categorias em marked_total + 2 em marked_cnt + as 11 de sempre")
 		assert.Equal(t, grupoDoComando(t, semNada.SQL), grupoDoComando(t, comIDs.SQL),
 			"as colunas condicionais mudam a projeção, nunca a chave de agrupamento")
 	})
@@ -268,24 +239,15 @@ func TestPainelEmiteAFormaDeQuatroColunasSemCategoriaMarcada(t *testing.T) {
 // Orçamento de parâmetros MEDIDO no pior caso (molde:
 // TestSetCategoryWhereCurrentInCabeNoOrcamentoDeParametros).
 //
-// É o motivo nº 2 de a conta estar na CHAVE: com ela como terceira coluna
-// condicional, o pior caso seria `2 + 4×200 + 4×50 = 1002` parâmetros —
-// ACIMA do piso histórico de 999 do SQLite. Funcionaria em PostgreSQL e MySQL
-// e estouraria dentro do driver nos outros dois.
+// O que não pode acontecer é o número crescer com as CONTAS da casa: o lado sai
+// por subconsulta, e nenhum id de conta vira parâmetro.
 func TestPainelCabeNoOrcamentoDeParametros(t *testing.T) {
 	t.Parallel()
 
 	const (
 		pisoSQLite = 999
 		tetoMSSQL  = 2100
-		// formaRejeitada é o que a conta na projeção custaria: casa + mês +
-		// (marked_total + marked_cnt) × 200 categorias × 2 (a coluna de
-		// interseção cartão ∧ marcado) + (cartão + interseção) × 50 contas.
-		formaRejeitada = 2 + 4*200 + 4*account.MaxPerHousehold
 	)
-	require.Greater(t, formaRejeitada, pisoSQLite,
-		"a aritmética que rejeitou a conta na projeção: %d parâmetros não cabem em %d",
-		formaRejeitada, pisoSQLite)
 
 	eachBackend(t, func(t *testing.T, s *store) {
 		ctx := t.Context()
@@ -301,125 +263,52 @@ func TestPainelCabeNoOrcamentoDeParametros(t *testing.T) {
 
 		spy := s.espiarSQL(t)
 		spy.ligar()
-		_, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, marcadas)
+		_, err := s.transactions.SumMonthByFlow(ctx, c.casa, mesDoPainel, marcadas)
 		require.NoError(t, err)
 
 		cmds := spy.comandosEmitidos()
 		require.Len(t, cmds, 1, "o resumo do painel é UMA consulta, sempre")
 		pior := cmds[0]
-		t.Logf("PIOR CASO do painel: %d parâmetros (forma rejeitada custaria %d)", pior.Parametros, formaRejeitada)
+		t.Logf("PIOR CASO do painel: %d parâmetros", pior.Parametros)
 
 		assert.LessOrEqual(t, pior.Parametros, pisoSQLite,
 			"o pior caso tem de caber no piso histórico de 999 do SQLite")
 		assert.LessOrEqual(t, pior.Parametros, tetoMSSQL,
 			"o pior caso tem de caber nos 2100 do SQL Server")
-		assert.Equal(t, 404, pior.Parametros,
-			"200 de marked_total + 200 de marked_cnt + casa + mês + 2 kinds — e NENHUM id de conta")
+		assert.Equal(t, 411, pior.Parametros,
+			"200 de marked_total + 200 de marked_cnt + 11 fixos — e NENHUM id de conta")
 	})
 }
 
-// O critério que a forma rejeitada perderia: `category_id` NULL cai no `ELSE`
-// do CASE, então a despesa de cartão SEM categoria fica FORA do marcado e
-// DENTRO do total bruto — que é de onde sai o gasto do cartão na tela.
+// Os números do mês, por igualdade de MAPA: um fluxo a mais ou a menos falha.
 //
-// `NULL NOT IN (…)` é NULL nos quatro dialetos (lógica de três valores do
-// SQL-92), e o WHERE só deixa passar o VERDADEIRO: por isso excluir os
-// marcados do cartão por `NOT IN` apagaria esta linha em silêncio, no mês em
-// que se acabou de importar a fatura. A prova de dialeto do `NOT IN` já existe
-// (TestNullNotInNaoPassaNoWhereNesteDialeto); aqui a prova é a positiva — o
-// dinheiro APARECE.
-func TestPainelContaDespesaDeCartaoSemCategoriaNoTotalBruto(t *testing.T) {
+// Compra no cartão não entra em nenhum fluxo, aporte no cartão não é marcado, e
+// o pagamento da fatura entra uma vez — só a perna da conta.
+func TestPainelSomaSoAMovimentacaoEOsPagamentos(t *testing.T) {
 	t.Parallel()
 
 	eachBackend(t, func(t *testing.T, s *store) {
 		ctx := t.Context()
 		c := montarCenarioDoPainel(t, s)
 
-		rows, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, c.marcadas)
+		rows, err := s.transactions.SumMonthByFlow(ctx, c.casa, mesDoPainel, c.marcadas)
 		require.NoError(t, err)
-
-		cartao := linhaDoPainel(t, rows, transaction.KindExpense, c.cartao)
-		assert.EqualValues(t, 95_000, cartao.TotalCents,
-			"30.000 sem categoria + 50.000 do aporte + 15.000 de mercado: o bruto tem TUDO")
-		assert.EqualValues(t, 3, cartao.Count,
-			"a linha sem categoria também é contada — COUNT(*) não sabe de categoria")
-		assert.EqualValues(t, 50_000, cartao.MarkedTotalCents,
-			"só o aporte é marcado: a linha sem categoria caiu no ELSE, como se quer")
-		assert.EqualValues(t, 1, cartao.MarkedCount)
-
-		// O gasto do cartão que o serviço publica é `total − marcado`, e é por
-		// a linha sem categoria estar no total que ele sai certo.
-		assert.EqualValues(t, 45_000, cartao.TotalCents-cartao.MarkedTotalCents,
-			"30.000 + 15.000 — se a despesa sem categoria sumisse, o cartão apareceria 30.000 menor")
-
-		// Receita e conta corrente, no mesmo comando.
-		receita := linhaDoPainel(t, rows, transaction.KindIncome, c.corrente)
-		assert.EqualValues(t, 600_000, receita.TotalCents)
-		assert.EqualValues(t, 2, receita.Count)
-		assert.EqualValues(t, 100_000, receita.MarkedTotalCents, "o resgate é receita MARCADA")
-		assert.EqualValues(t, 1, receita.MarkedCount)
-
-		corrente := linhaDoPainel(t, rows, transaction.KindExpense, c.corrente)
-		assert.EqualValues(t, 20_000, corrente.TotalCents)
-		assert.EqualValues(t, 1, corrente.Count)
-		assert.Zero(t, corrente.MarkedTotalCents)
-		assert.Zero(t, corrente.MarkedCount)
-
-		// Ruído podado: outro mês e o excluído logicamente não entram em
-		// nenhuma linha.
-		var total int64
-		for _, r := range rows {
-			total += r.TotalCents
-		}
-		assert.EqualValues(t, 715_000, total,
-			"600.000 + 20.000 + 95.000 — sem o mês seguinte, sem o excluído e sem transferência")
+		assert.Equal(t, map[string]dashboard.FlowTotals{
+			transaction.KindIncome: {
+				Flow: transaction.KindIncome, Count: 2, TotalCents: 600_000, MarkedCount: 1, MarkedTotalCents: 100_000,
+			},
+			transaction.KindExpense: {
+				Flow: transaction.KindExpense, Count: 1, TotalCents: 20_000,
+			},
+			transaction.FlowCardPayment: {
+				Flow: transaction.FlowCardPayment, Count: 1, TotalCents: 400_000,
+			},
+		}, porFluxo(t, rows))
 	})
 }
 
-// Critérios 6 e 7 da spec, no nível da CONSULTA: perna de transferência não é
-// LIDA — não é podada depois, em Go.
-//
-// É `kind IN (income, expense)` (categorizableKinds) que torna isso
-// estrutural: pagar a fatura do cartão cria um `transfer_in` DENTRO do cartão,
-// e se ele fosse lido apareceria como dinheiro na conta agrupada — a fatura
-// paga viraria receita, ou o gasto do cartão mudaria por causa de um
-// pagamento. A asserção é por AUSÊNCIA de linha, que é mais forte do que
-// conferir um total: um total certo por acaso não prova que o kind foi podado.
-func TestPainelNaoLeTransferencia(t *testing.T) {
-	t.Parallel()
-
-	eachBackend(t, func(t *testing.T, s *store) {
-		ctx := t.Context()
-		c := montarCenarioDoPainel(t, s)
-
-		rows, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, c.marcadas)
-		require.NoError(t, err)
-
-		for _, r := range rows {
-			assert.NotEqual(t, transaction.KindTransferOut, r.Kind, "perna de saída não é lida (ADR-016)")
-			assert.NotEqual(t, transaction.KindTransferIn, r.Kind, "perna de entrada não é lida (ADR-016)")
-			assert.Containsf(t, []string{transaction.KindIncome, transaction.KindExpense}, r.Kind,
-				"kind inesperado na agregação: %q", r.Kind)
-		}
-		require.Len(t, rows, 3, "(income, corrente), (expense, corrente) e (expense, cartão) — mais nada")
-
-		// As duas pernas somam 800.000: se qualquer uma tivesse entrado, o
-		// total do mês não seria este.
-		var total int64
-		for _, r := range rows {
-			total += r.TotalCents
-		}
-		assert.EqualValues(t, 715_000, total, "as duas pernas de 400.000 ficaram de fora, as duas")
-	})
-}
-
-// Isolamento por casa: duas casas com dados EQUIVALENTES, e a consulta de uma
-// nunca vê a outra — nem no dinheiro, nem nos ids de conta que ela devolve.
-//
-// Dado equivalente é o ponto: se `household_id` saísse do WHERE, os totais
-// DOBRARIAM em vez de simplesmente errarem, e um id de conta da vizinha
-// chegaria ao serviço, que o interseccionaria com a lista de cartões da casa
-// de cá (BOLA — docs/SEGURANCA.md §2).
+// Isolamento por casa: duas casas com dados EQUIVALENTES. Se `household_id`
+// saísse do WHERE, os totais subiriam em vez de simplesmente errarem.
 func TestPainelNaoVeAOutraCasa(t *testing.T) {
 	t.Parallel()
 
@@ -427,40 +316,14 @@ func TestPainelNaoVeAOutraCasa(t *testing.T) {
 		ctx := t.Context()
 		c := montarCenarioDoPainel(t, s)
 
-		minhas, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, c.marcadas)
+		// A vizinha só tem uma receita na conta corrente: as compras dela são de
+		// cartão. As categorias marcadas passadas são as da casa de CÁ, e
+		// nenhuma marca lançamento dela.
+		dela, err := s.transactions.SumMonthByFlow(ctx, c.alheia, mesDoPainel, c.marcadas)
 		require.NoError(t, err)
-
-		proibidas := map[string]struct{}{}
-		for _, id := range c.contasDaAlheia {
-			proibidas[id] = struct{}{}
-		}
-		var total int64
-		for _, r := range minhas {
-			_, alheia := proibidas[r.AccountID]
-			assert.Falsef(t, alheia, "conta da outra casa apareceu na agregação: %s", r.AccountID)
-			total += r.TotalCents
-		}
-		assert.EqualValues(t, 715_000, total,
-			"os 580.000 equivalentes da vizinha não entram — se entrassem, o total subiria")
-
-		// E o caminho inverso: a vizinha vê só o dela.
-		dela, err := s.transactions.SumMonthByKindAndAccount(ctx, c.alheia, mesDoPainel, c.marcadas)
-		require.NoError(t, err)
-		var totalDela int64
-		for _, r := range dela {
-			assert.NotEqual(t, c.corrente, r.AccountID)
-			assert.NotEqual(t, c.cartao, r.AccountID)
-			totalDela += r.TotalCents
-		}
-		assert.EqualValues(t, 580_000, totalDela, "500.000 + 30.000 + 50.000, só o da vizinha")
-
-		// As categorias marcadas passadas são as da casa de CÁ: nenhuma delas
-		// marca lançamento da vizinha, então o marcado dela é zero. É a prova
-		// de que o `IN (…)` não atravessa a fronteira da casa.
-		for _, r := range dela {
-			assert.Zerof(t, r.MarkedTotalCents, "categoria da outra casa não marca linha desta: %+v", r)
-			assert.Zerof(t, r.MarkedCount, "%+v", r)
-		}
+		assert.Equal(t, []dashboard.FlowTotals{
+			{Flow: transaction.KindIncome, Count: 1, TotalCents: 500_000},
+		}, dela)
 	})
 }
 
@@ -491,7 +354,7 @@ func TestPainelRecusaCasaOuMesVazioSemTocarOBanco(t *testing.T) {
 		for _, caso := range casos {
 			t.Run(caso.nome, func(t *testing.T) {
 				spy.ligar()
-				rows, err := s.transactions.SumMonthByKindAndAccount(ctx, caso.casa, caso.mes, c.marcadas)
+				rows, err := s.transactions.SumMonthByFlow(ctx, caso.casa, caso.mes, c.marcadas)
 				require.Error(t, err)
 				assert.Nil(t, rows)
 				assert.Empty(t, spy.comandosEmitidos(),
@@ -521,7 +384,7 @@ func TestPainelRecusaCategoriasDemaisSemTocarOBanco(t *testing.T) {
 
 		spy := s.espiarSQL(t)
 		spy.ligar()
-		rows, err := s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, demais)
+		rows, err := s.transactions.SumMonthByFlow(ctx, c.casa, mesDoPainel, demais)
 		require.ErrorIs(t, err, transaction.ErrTooManyCategories)
 		assert.Nil(t, rows)
 		assert.Empty(t, spy.comandosEmitidos(), "a recusa acontece antes de qualquer SQL")
@@ -532,10 +395,10 @@ func TestPainelRecusaCategoriasDemaisSemTocarOBanco(t *testing.T) {
 		comRepetido = append(comRepetido, demais[:200]...)
 		comRepetido = append(comRepetido, demais[0])
 		spy.ligar()
-		_, err = s.transactions.SumMonthByKindAndAccount(ctx, c.casa, mesDoPainel, comRepetido)
+		_, err = s.transactions.SumMonthByFlow(ctx, c.casa, mesDoPainel, comRepetido)
 		require.NoError(t, err)
 		cmds := spy.comandosEmitidos()
 		require.Len(t, cmds, 1)
-		assert.Equal(t, 404, cmds[0].Parametros, "o id repetido não vira parâmetro a mais")
+		assert.Equal(t, 411, cmds[0].Parametros, "o id repetido não vira parâmetro a mais")
 	})
 }

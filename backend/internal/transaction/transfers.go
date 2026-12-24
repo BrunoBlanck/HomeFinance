@@ -89,7 +89,8 @@ type TransferBalanceView struct {
 }
 
 // ListTransfers devolve a página de pares, os totais por par do mês e os
-// saldos no fim do mês.
+// saldos no fim do mês. Par que toca cartão fica fora dos três blocos, filtrado
+// no SQL (spec 0011): o pagamento de fatura é despesa em GET /transactions.
 func (s *Service) ListTransfers(ctx context.Context, ator Actor, in TransferListInput) (TransferListView, error) {
 	householdID := ator.HouseholdID
 	if householdID == "" {
@@ -126,7 +127,8 @@ func (s *Service) ListTransfers(ctx context.Context, ator Actor, in TransferList
 		if *alvo == "" {
 			continue
 		}
-		conta, err := s.contaDaCasa(ctx, householdID, *alvo)
+		// Cartão é o mesmo 404: o par que o toca não existe nesta rota.
+		conta, err := s.contaDeMovimentacao(ctx, householdID, *alvo)
 		if err != nil {
 			return TransferListView{}, err
 		}

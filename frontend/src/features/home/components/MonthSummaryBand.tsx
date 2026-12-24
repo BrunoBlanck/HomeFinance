@@ -17,7 +17,7 @@ const ID_DO_TITULO = 'painel-resumo'
 
 /** A faixa de resumo do mês do painel (spec 0008; docs/DESIGN.md E4a).
  *
- *  Três números, nesta ordem — `Receita do mês`, `Gasto no cartão de crédito`,
+ *  Três números, nesta ordem — `Receita do mês`, `Despesas do mês`,
  *  `Investido no mês` —, num pedido de rede e só um. Quatro decisões que esta
  *  faixa sustenta:
  *
@@ -35,7 +35,7 @@ const ID_DO_TITULO = 'painel-resumo'
  *     pronto do servidor; subtrair aportes e resgates no cliente criaria uma
  *     segunda fonte para o mesmo número (ADR-003, lição de 18/09/2026).
  *  4. **Um pedido de rede.** É proibido buscar `/accounts` ou `/categories`
- *     para decidir estado vazio — o contrato traz `creditCardAccountCount` e
+ *     para decidir estado vazio — o contrato traz
  *     `investmentCategoryCount` justamente para isso (aceite 18). */
 export function MonthSummaryBand({ mes }: { mes: string }) {
   const resumo = useQuery(dashboardQueryOptions(mes))
@@ -69,19 +69,8 @@ export function MonthSummaryBand({ mes }: { mes: string }) {
    *  provisório: zero é um valor, e exibi-lo antes da resposta é mentir. */
   const numeros = carregando ? undefined : resumo.data
 
-  // ⚠️ O traço exige os TRÊS campos zerados, e não só o contador de cadastro.
-  // `creditCardAccountCount` conta apenas cartões vivos, mas o gasto de um
-  // cartão ARQUIVADO continua contando: a condição ingênua
-  // (`count === 0 → traço`) esconderia dinheiro de verdade. Havendo qualquer
-  // valor ou qualquer contagem, o número ganha.
-  const semCartao =
-    numeros !== undefined &&
-    numeros.creditCardAccountCount === 0 &&
-    numeros.creditCardExpenseCents === 0 &&
-    numeros.creditCardExpenseCount === 0
-
-  // A mesma regra, pelo mesmo motivo: categoria de investimento arquivada
-  // continua marcando lançamento (ADR-029d).
+  // O traço exige os TRÊS campos zerados, e não só o contador de cadastro:
+  // havendo qualquer valor ou contagem, o número ganha.
   const semInvestimento =
     numeros !== undefined &&
     numeros.investmentCategoryCount === 0 &&
@@ -115,36 +104,16 @@ export function MonthSummaryBand({ mes }: { mes: string }) {
             apoio={numeros ? <Contagem quantas={numeros.incomeCount} /> : null}
           />
 
-          {/* O rótulo é a CERCA do número: encurtá-lo para "Gastos" ou "Gasto
-              do mês" transformaria um parcial em total. */}
           <LinhaDoResumo
-            rotulo="Gasto no cartão de crédito"
+            rotulo="Despesas do mês"
             valor={
-              numeros === undefined ? (
+              numeros ? (
+                <MoneyText cents={numeros.expenseCents} format="currency" emphasis="total" />
+              ) : (
                 <Esqueleto />
-              ) : semCartao ? (
-                <SemValor />
-              ) : (
-                <MoneyText
-                  cents={numeros.creditCardExpenseCents}
-                  format="currency"
-                  emphasis="total"
-                />
               )
             }
-            apoio={
-              numeros === undefined ? null : semCartao ? (
-                <SemCadastro frase="Nenhum cartão de crédito cadastrado">
-                  {/* Link, e não botão: navegar é trabalho de link. E leva o
-                      mês da casca junto, para a pessoa voltar onde estava. */}
-                  <TextLink to="/contas" search={{ mes }}>
-                    Ir para contas
-                  </TextLink>
-                </SemCadastro>
-              ) : (
-                <Contagem quantas={numeros.creditCardExpenseCount} />
-              )
-            }
+            apoio={numeros ? <Contagem quantas={numeros.expenseCount} /> : null}
           />
 
           <LinhaDoResumo
@@ -241,10 +210,10 @@ function Contagem({
   )
 }
 
-/** "Nenhum cartão de crédito cadastrado · Ir para contas".
+/** "Nenhuma categoria de investimento ainda · Ir para categorias".
  *
- *  Este estado é diferente de "tem cartão e não gastou", que mostra `R$ 0,00` —
- *  e distingui-los é a razão de o contrato trazer os dois contadores. */
+ *  Este estado é diferente de "marca e não investiu", que mostra `R$ 0,00` — e
+ *  distingui-los é a razão de o contrato trazer o contador. */
 function SemCadastro({ frase, children }: { frase: string; children: ReactNode }) {
   return (
     <div className={styles.motivo}>

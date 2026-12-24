@@ -76,6 +76,21 @@
     flex-wrap: wrap;
   }
 
+  /* Uma por linha recusada; o recuo do botão quieto alinha o texto ao aviso. */
+  .recusadas {
+    margin: var(--space-2) 0 0 calc(-1 * var(--space-3));
+    padding: 0;
+    list-style: none;
+
+    /* A descrição vem do arquivo e não tem teto: no celular ela quebra em vez de
+       empurrar a página. */
+    & button span {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: start;
+    }
+  }
+
   .corpoDoDialogo {
     max-inline-size: 48ch;
     font-size: var(--text-15);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CategoryReportChild, CategoryReportGroup } from '@/api/types'
 import type { PapelDaFatia } from '@/components/DonutChart/DonutChart'
-import { linhasDoGrupo } from './CategoryReportScreen'
+import { linhasDoGrupo, paraFatia } from './linhas'
 
 /** As linhas planas da tabela, por grupo (docs/DESIGN.md E6a (e)).
  *
@@ -26,6 +26,7 @@ function filha(over: Partial<CategoryReportChild> = {}): CategoryReportChild {
 
 function grupo(over: Partial<CategoryReportGroup> = {}): CategoryReportGroup {
   return {
+    bucket: 'category',
     categoryId: 'g-1',
     name: 'Alimentação',
     archivedAt: null,
@@ -105,6 +106,7 @@ describe('linhasDoGrupo', () => {
   it('o balde vira "Sem categoria", marcado para o link Categorizar', () => {
     const linhas = linhasDoGrupo(
       grupo({
+        bucket: 'uncategorized',
         categoryId: null,
         name: null,
         children: [],
@@ -119,7 +121,7 @@ describe('linhasDoGrupo', () => {
     expect(linhas[0]).toMatchObject({
       chave: 'g:sem-categoria',
       nome: 'Sem categoria',
-      semCategoria: true,
+      bucket: 'uncategorized',
       papel: 'pendente',
     })
   })
@@ -154,5 +156,19 @@ describe('linhasDoGrupo', () => {
       SEM_PAPEL,
     )
     expect(new Set(linhas.map((l) => l.chave)).size).toBe(linhas.length)
+  })
+
+  it('pagamento de fatura não se confunde com "Sem categoria", embora os dois não tenham id', () => {
+    const pagamento = grupo({ bucket: 'card_payment', categoryId: null, name: null })
+    const pendencia = grupo({ bucket: 'uncategorized', categoryId: null, name: null })
+
+    const [linhaDoPagamento] = linhasDoGrupo(pagamento, SEM_PAPEL)
+    const [linhaDaPendencia] = linhasDoGrupo(pendencia, SEM_PAPEL)
+    expect(linhaDoPagamento).toMatchObject({ nome: 'Pagamento de fatura', bucket: 'card_payment' })
+    expect(linhaDoPagamento?.chave).not.toBe(linhaDaPendencia?.chave)
+
+    // Só a pendência usa a cor de status na rosca.
+    expect(paraFatia(pagamento).pendente).toBeUndefined()
+    expect(paraFatia(pendencia).pendente).toBe(true)
   })
 })

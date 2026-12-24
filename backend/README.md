@@ -2,9 +2,11 @@
 
 Módulo: `github.com/brunorblanck/homefinance/backend`.
 
-Toolchain: **Go 1.26** — o `go.mod` declara `go 1.26.6` e o `GOTOOLCHAIN=auto` (padrão) baixa o toolchain correto automaticamente, mesmo com um `go` local mais antigo (ADR-010). Não há linha `toolchain` no `go.mod`. Consequência operacional: uma máquina nova precisa de rede na primeira build, ou de um Go ≥ 1.26.6 já instalado.
+Toolchain: **Go 1.26** — o `go.mod` declara `go 1.26.12` e o `GOTOOLCHAIN=auto` (padrão) baixa o toolchain correto automaticamente, mesmo com um `go` local mais antigo (ADR-010). Não há linha `toolchain` no `go.mod`. Consequência operacional: uma máquina nova precisa de rede na primeira build, ou de um Go ≥ 1.26.12 já instalado.
 
 > **Por que 1.26.6 e não 1.26.0** (desvio consciente da D13 da spec 0001): com o toolchain 1.26.0 o `govulncheck` acusa **17 vulnerabilidades alcançáveis na biblioteca padrão** (`crypto/tls`, `crypto/x509`, `net/http`, `net/mail`, `net/url`, `encoding/xml`, `encoding/asn1`, `net/textproto`), corrigidas nos patches 1.26.1–1.26.6. Nenhuma está em código do projeto ou em dependência de terceiros. Subir a diretiva `go` é a única forma de zerá-las sem adicionar linha `toolchain`, e `docs/SEGURANCA.md` §8 exige `govulncheck` limpo. Verificado: com 1.26.6, `govulncheck` reporta **0 vulnerabilidades alcançáveis**.
+>
+> **Atualização de 23/12/2026:** a diretiva subiu para 1.26.12. Com 1.26.6 o `govulncheck` acusava 12 vulnerabilidades alcançáveis na biblioteca padrão; com 1.26.12, **0**.
 
 Escopo implementado: **spec 0001 — fundação do backend e autenticação** (`docs/specs/0001-fundacao-backend-auth.md`).
 

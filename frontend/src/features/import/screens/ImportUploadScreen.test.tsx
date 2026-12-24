@@ -125,8 +125,8 @@ function chamadaDoUpload() {
   return chamada[1] as RequestInit
 }
 
-function renderEnvio() {
-  const router = createAppRouter(createMemoryHistory({ initialEntries: ['/importar'] }))
+function renderEnvio(entrada = '/importar') {
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [entrada] }))
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -142,9 +142,9 @@ async function preencher(nomeDoArquivo = 'Nubank_2026-09-13.csv') {
   const user = userEvent.setup()
   // As opções chegam pela query de contas: o <select> existe antes delas.
   await screen.findByRole('option', { name: 'Conta corrente' })
-  await user.selectOptions(screen.getByLabelText('Conta de destino'), CONTA_CORRENTE)
+  await user.selectOptions(screen.getByLabelText('Conta'), CONTA_CORRENTE)
   await user.upload(
-    screen.getByLabelText('Arquivo do extrato ou da fatura'),
+    screen.getByLabelText('Arquivo do extrato'),
     new File(['data,valor\n'], nomeDoArquivo, { type: 'text/csv' }),
   )
   return user
@@ -316,11 +316,11 @@ describe('ImportUploadScreen', () => {
     rotearApi(() => jsonResponse(201, { id: LOTE }))
     renderEnvio()
 
-    await screen.findByLabelText('Conta de destino')
+    await screen.findByLabelText('Conta')
     await userEvent.click(screen.getByRole('button', { name: 'Analisar arquivo' }))
 
     expect(await screen.findByText('Escolha a conta de destino.')).toBeInTheDocument()
-    expect(screen.getByText('Escolha o arquivo do extrato ou da fatura.')).toBeInTheDocument()
+    expect(screen.getByText('Escolha o arquivo do extrato.')).toBeInTheDocument()
     expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit)?.method === 'POST')).toBe(false)
   })
 
@@ -341,6 +341,10 @@ describe('ImportUploadScreen', () => {
 
     // Explica em pt-BR para onde a fatura vai — não o beco "não é desta conta".
     expect(await screen.findByText('Isto parece uma fatura de cartão.')).toBeInTheDocument()
+    // A opção trocou sozinha, e o destino do lado errado saiu junto.
+    expect(screen.getByRole('radio', { name: 'Fatura do cartão' })).toBeChecked()
+    expect(screen.queryByRole('option', { name: 'Conta corrente' })).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveFocus()
     // O arquivo escolhido sobrevive ao erro: só a conta é que estava errada.
     expect(screen.getByText('Nubank_2026-09-13.csv')).toBeInTheDocument()
 
@@ -381,8 +385,10 @@ describe('ImportUploadScreen', () => {
     // A conta nova entra no seletor (a query de contas foi invalidada) e já fica
     // pré-selecionada como destino — o passo seguinte é só reenviar.
     await waitFor(() => {
-      expect(screen.getByLabelText('Conta de destino')).toHaveValue(CARTAO)
+      expect(screen.getByLabelText('Cartão de crédito')).toHaveValue(CARTAO)
     })
+    // O botão que abriu o diálogo pode ter sumido: o foco vai ao seletor.
+    await waitFor(() => expect(screen.getByLabelText('Cartão de crédito')).toHaveFocus())
     // E o arquivo continua lá — a senha do ZIP é repedida, o arquivo não.
     expect(screen.getByText('Nubank_2026-09-13.csv')).toBeInTheDocument()
   })
@@ -407,7 +413,7 @@ describe('ImportUploadScreen', () => {
 
     // Escolher no aviso é escolher o destino: os dois seletores compartilham o
     // estado, então reenviar já vai na conta certa.
-    expect(screen.getByLabelText('Conta de destino')).toHaveValue(CARTAO)
+    expect(screen.getByLabelText('Cartão de crédito')).toHaveValue(CARTAO)
   })
 
   it('extrato num cartão guia a escolher ou criar uma conta corrente', async () => {
@@ -469,5 +475,74 @@ describe('ImportUploadScreen', () => {
     ).toBeInTheDocument()
     // Sem caminho para montar, cai no beco antigo — e nenhum bloco de recuperação.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // ------------------------------- extrato ou fatura, uma seção por vez (0011)
+
+  it('abre em extrato e nunca mistura conta e cartão na mesma lista', async () => {
+    rotearComContas(
+      () => [CONTAS.items[0], CONTA_CARTAO],
+      () => jsonResponse(201, { id: LOTE }),
+    )
+    renderEnvio()
+    const user = await preencher()
+
+    expect(screen.getByRole('group', { name: 'O que você vai importar?' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Extrato da conta' })).toBeChecked()
+    expect(screen.queryByRole('option', { name: 'Cartão Nubank' })).not.toBeInTheDocument()
+
+    const fatura = screen.getByRole('radio', { name: 'Fatura do cartão' })
+    await user.click(fatura)
+
+    expect(screen.getByRole('heading', { name: 'Fatura do cartão' })).toBeInTheDocument()
+    expect(fatura).toHaveFocus()
+    // O destino era do outro lado e sai; o arquivo fica.
+    expect(screen.getByLabelText('Cartão de crédito')).toHaveValue('')
+    expect(screen.queryByRole('option', { name: 'Conta corrente' })).not.toBeInTheDocument()
+    expect(screen.getByText('Nubank_2026-09-13.csv')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Analisar arquivo' }))
+    expect(await screen.findByText('Escolha o cartão de destino.')).toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Cartão de crédito'), CARTAO)
+    await user.click(screen.getByRole('button', { name: 'Analisar arquivo' }))
+    await waitFor(() => {
+      expect((chamadaDoUpload().body as FormData).get('accountId')).toBe(CARTAO)
+    })
+  })
+
+  it('o botão "Importar fatura" do cartão abre a tela já na fatura', async () => {
+    rotearApi(() => jsonResponse(201, { id: LOTE }))
+    const router = renderEnvio('/contas')
+    await screen.findByRole('heading', { level: 1, name: 'Contas' })
+    await router.navigate({ to: '/importar', state: { origemDaImportacao: 'fatura' } })
+
+    expect(await screen.findByRole('radio', { name: 'Fatura do cartão' })).toBeChecked()
+  })
+
+  it('sem cartão cadastrado, oferece criar um — já no tipo certo e já escolhido depois', async () => {
+    let criado = false
+    rotearComContas(
+      () => (criado ? [CONTAS.items[0], CONTA_CARTAO] : CONTAS.items),
+      () => jsonResponse(201, { id: LOTE }),
+      () => {
+        criado = true
+        return jsonResponse(201, CONTA_CARTAO)
+      },
+    )
+    renderEnvio()
+    const user = await preencher()
+    await user.click(screen.getByRole('radio', { name: 'Fatura do cartão' }))
+
+    expect(screen.getByText('Nenhum cartão de crédito cadastrado.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Criar cartão' }))
+    expect(await screen.findByLabelText('Tipo')).toHaveValue('credit_card')
+    await user.type(screen.getByLabelText('Nome'), 'Cartão Nubank')
+    await user.click(screen.getByRole('button', { name: 'Criar conta' }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Cartão de crédito')).toHaveValue(CARTAO)
+    })
+    await waitFor(() => expect(screen.getByLabelText('Cartão de crédito')).toHaveFocus())
   })
 })

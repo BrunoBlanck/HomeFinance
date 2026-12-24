@@ -294,14 +294,20 @@ func (a *ambiente) arquivar(t *testing.T, casa, id string) {
 	require.NoError(t, err)
 }
 
-// conta grava uma conta direto no repositório (conta não nasce pelo import).
+// conta grava uma conta corrente direto no repositório (conta não nasce pelo
+// import).
 func (a *ambiente) conta(t *testing.T, casa, nome string, kws ...string) string {
+	t.Helper()
+	return a.contaDoTipo(t, casa, nome, account.KindChecking, kws...)
+}
+
+func (a *ambiente) contaDoTipo(t *testing.T, casa, nome, kind string, kws ...string) string {
 	t.Helper()
 	nomeOK, norm, err := account.NormalizeName(nome)
 	require.NoError(t, err)
 	c := &account.Account{
 		ID: a.proximoID("b0"), HouseholdID: casa, Name: nomeOK, NameNorm: norm,
-		Kind: account.KindChecking, Institution: account.InstitutionOther,
+		Kind: kind, Institution: account.InstitutionOther,
 		OpeningDate: civil.MustNew(2026, 1, 1), CreatedAt: a.momento, UpdatedAt: a.momento,
 	}
 	require.NoError(t, a.contas.Create(t.Context(), c))

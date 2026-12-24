@@ -38,6 +38,9 @@ export type GrupoDaRosca = {
   shareBp: number
   /** O balde "Sem categoria". */
   pendente?: boolean | undefined
+  /** A linha não é uma categoria — o pagamento de fatura (spec 0011). É fatia
+   *  comum da rampa; só muda como a fatia dobrada conta o que há dentro dela. */
+  foraDasCategorias?: boolean | undefined
 }
 
 export const MAX_FATIAS_NOMEADAS = 4
@@ -45,8 +48,11 @@ export const MAX_FATIAS_NOMEADAS = 4
 /** A chave da fatia dobrada — não colide com um UUID nem com a pendente. */
 export const CHAVE_OUTRAS = 'outras'
 
-export function rotuloDeOutras(quantas: number): string {
-  return quantas === 1 ? 'Outra (1 categoria)' : `Outras (${quantas} categorias)`
+/** `soCategorias` falso conta "linhas": pagamento de fatura dobrado junto não é
+ *  categoria, e chamá-lo assim seria mentira (docs/DESIGN.md, spec 0011 (g)). */
+export function rotuloDeOutras(quantas: number, soCategorias = true): string {
+  if (quantas === 1) return `Outra (1 ${soCategorias ? 'categoria' : 'linha'})`
+  return `Outras (${quantas} ${soCategorias ? 'categorias' : 'linhas'})`
 }
 
 /** Recebe os grupos **na ordem do servidor** (valor desc) e devolve as fatias
@@ -96,7 +102,7 @@ export function dobrarParaRosca(grupos: readonly GrupoDaRosca[]): {
     }
     fatias.push({
       key: CHAVE_OUTRAS,
-      label: rotuloDeOutras(dobradas.length),
+      label: rotuloDeOutras(dobradas.length, !dobradas.some((grupo) => grupo.foraDasCategorias)),
       cents,
       shareBp,
       papel: 'outras',

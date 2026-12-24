@@ -135,17 +135,50 @@ func (r *TransactionRepository) CreateBatch(ctx context.Context, householdID str
 // ByID devolve o lançamento da casa. De outra casa, inexistente e excluído são
 // o MESMO ErrNotFound — distinguir confirmaria a existência do recurso alheio
 // (S1), que é o vazamento que o 404 existe para fechar.
+//
+// Serve aos dois lados (spec 0011 §2.1), e por isso a projeção de pagamento de
+// fatura precisa conferir AQUI que a conta é de movimentação — na listagem
+// quem garante isso é o escopo do WHERE.
 func (r *TransactionRepository) ByID(ctx context.Context, householdID, id string) (*transaction.Transaction, error) {
-	var m Transaction
-	err := r.scope(ctx, householdID).Where("id = ?", id).Take(&m).Error
+	movimentacao, err := r.contasDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("buscando lançamento: %w", err)
+	}
+	entrada, err := r.entradaNoCartao(ctx, householdID)
+	if err != nil {
+		return nil, fmt.Errorf("buscando lançamento: %w", err)
+	}
+
+	var m transactionRow
+	err = r.scope(ctx, householdID).
+		Where("id = ?", id).
+		Select(porIDProjecao, transaction.KindTransferOut, entrada, movimentacao).
+		Take(&m).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, transaction.ErrNotFound
 		}
 		return nil, fmt.Errorf("buscando lançamento: %w", err)
 	}
-	return toTransactionEntity(&m), nil
+	t := m.entidade()
+	return &t, nil
 }
+
+// Projeções da linha com o pagamento de fatura. CONSTANTES de compilação; os
+// kinds e as subconsultas entram por placeholder. `transactions.*`, e não `*`:
+// o MySQL recusa o asterisco nu ao lado de outra coluna.
+const (
+	listaProjecao = "transactions.*, CASE WHEN " + ehPagamentoDeFatura +
+		" THEN 1 ELSE 0 END AS card_payment"
+
+	// listaProjecaoCartao é a do lado do cartão, onde não há pagamento. A coluna
+	// constante existe porque transactionRow a espera: sem Select explícito, o
+	// GORM pediria `transactions.card_payment`, que não existe.
+	listaProjecaoCartao = "transactions.*, 0 AS card_payment"
+
+	porIDProjecao = "transactions.*, CASE WHEN " + ehPagamentoDeFatura +
+		" AND account_id IN (?) THEN 1 ELSE 0 END AS card_payment"
+)
 
 // --- spec 0004 §12 (emenda E2d): filtro de tipo ----------------------------
 //
@@ -186,7 +219,19 @@ func (r *TransactionRepository) ByID(ctx context.Context, householdID, id string
 //
 // Não há o que excluir: a casa não marca nada. A cláusula não entra, e o SQL
 // emitido volta a ser byte a byte o de antes do E2d — de novo, sem `IN ()`.
-func aplicarGrupoDeTipo(q *gorm.DB, grupo string, marcadas []string) (*gorm.DB, error) {
+//
+// # Pagamento de fatura (spec 0011)
+//
+// Na movimentação, `expense` ganha um segundo ramo — os pagamentos —,
+// `transfer` os perde e `card_payment` traz só eles. No cartão não existe
+// pagamento de fatura: o ramo não entra, e pedir `card_payment` lá é
+// ErrUnknownKindGroup.
+func (r *TransactionRepository) aplicarGrupoDeTipo(
+	ctx context.Context, q *gorm.DB, householdID string, lado transaction.AccountScope, grupo string, marcadas []string,
+) (*gorm.DB, error) {
+	if err := conferirGrupo(lado, grupo); err != nil {
+		return nil, err
+	}
 	if grupo == "" {
 		return q, nil
 	}
@@ -199,32 +244,54 @@ func aplicarGrupoDeTipo(q *gorm.DB, grupo string, marcadas []string) (*gorm.DB, 
 		return nil, transaction.ErrTooManyCategories
 	}
 
+	entrada, err := r.entradaNoCartao(ctx, householdID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Os parênteses de TODO `OR` abaixo são NOSSOS, escritos no texto — não do
+	// ORM. O GORM também envolve um `OR` em parênteses, mas só quando há mais
+	// de uma cláusula no WHERE; sem eles, o `OR` se espalharia pelo WHERE
+	// inteiro e a consulta devolveria a casa toda, furando o `household_id`.
+	// Um invariante de isolamento entre casas não pode depender de um detalhe
+	// de implementação de biblioteca (achado baixo da revisão de segurança da
+	// E2d).
 	switch grupo {
-	case transaction.KindGroupIncome, transaction.KindGroupExpense:
-		// O grupo COINCIDE com o kind da coluna nestes dois casos, mas o
-		// valor que vai ao banco é a constante do domínio, por placeholder.
-		kind := transaction.KindIncome
-		if grupo == transaction.KindGroupExpense {
-			kind = transaction.KindExpense
-		}
-		q = q.Where("kind = ?", kind)
+	case transaction.KindGroupIncome:
+		q = q.Where("kind = ?", transaction.KindIncome)
 		if len(ids) > 0 {
-			// Os parênteses são NOSSOS, escritos no texto — não do ORM. O GORM
-			// também envolve um `OR` em parênteses, mas só quando há mais de
-			// uma cláusula no WHERE; sem eles, o `OR` se espalharia pelo WHERE
-			// inteiro e a consulta devolveria a casa toda, furando o
-			// `household_id`. Um invariante de isolamento entre casas não
-			// pode depender de um detalhe de implementação de biblioteca
-			// (achado baixo da revisão de segurança da E2d).
 			q = q.Where("(category_id IS NULL OR category_id NOT IN ?)", ids)
 		}
 		return q, nil
+
+	case transaction.KindGroupExpense:
+		comPagamento := lado == transaction.ScopeLedger
+		switch {
+		case comPagamento && len(ids) > 0:
+			return q.Where(despesaSemAporteOuPagamento,
+				transaction.KindExpense, ids, transaction.KindTransferOut, entrada), nil
+		case comPagamento:
+			return q.Where(despesaOuPagamento,
+				transaction.KindExpense, transaction.KindTransferOut, entrada), nil
+		}
+		q = q.Where("kind = ?", transaction.KindExpense)
+		if len(ids) > 0 {
+			q = q.Where("(category_id IS NULL OR category_id NOT IN ?)", ids)
+		}
+		return q, nil
+
+	case transaction.KindGroupCardPayment:
+		return q.Where(ehPagamentoDeFatura, transaction.KindTransferOut, entrada), nil
 
 	case transaction.KindGroupTransfer:
 		// As duas pernas, da lista CONSTANTE transferKinds. Transferência não
 		// tem categoria por desenho (ADR-016), então o conjunto marcado não
 		// entra: nem para incluir, nem para excluir.
-		return q.Where("kind IN ?", transferKinds), nil
+		q = q.Where("kind IN ?", transferKinds)
+		if lado == transaction.ScopeLedger {
+			q = q.Where(transferenciaSemPagamento, transaction.KindTransferOut, entrada)
+		}
+		return q, nil
 
 	case transaction.KindGroupInvestment:
 		if len(ids) == 0 {
@@ -241,6 +308,21 @@ func aplicarGrupoDeTipo(q *gorm.DB, grupo string, marcadas []string) (*gorm.DB, 
 	}
 }
 
+// conferirGrupo é a allowlist do filtro de tipo POR LADO, única para List e
+// Summary: `card_payment` só existe na movimentação. Falha FECHADA.
+func conferirGrupo(lado transaction.AccountScope, grupo string) error {
+	switch grupo {
+	case "", transaction.KindGroupIncome, transaction.KindGroupExpense,
+		transaction.KindGroupTransfer, transaction.KindGroupInvestment:
+		return nil
+	case transaction.KindGroupCardPayment:
+		if lado == transaction.ScopeLedger {
+			return nil
+		}
+	}
+	return transaction.ErrUnknownKindGroup
+}
+
 // List devolve a página, da linha mais recente para a mais antiga.
 //
 // A ordenação é CONSTANTE no código, nunca vinda do cliente (armadilha P6 e
@@ -253,7 +335,10 @@ func aplicarGrupoDeTipo(q *gorm.DB, grupo string, marcadas []string) (*gorm.DB, 
 // ((a,b) < (c,d)): comparação de tupla existe em Postgres e MySQL, e não no
 // SQL Server.
 func (r *TransactionRepository) List(ctx context.Context, householdID string, f transaction.ListFilter) ([]transaction.Transaction, error) {
-	q := r.scope(ctx, householdID)
+	q, err := r.scopeDoLado(ctx, householdID, f.Scope)
+	if err != nil {
+		return nil, fmt.Errorf("listando lançamentos: %w", err)
+	}
 	if f.CompetenceMonth != "" {
 		q = q.Where("competence_month = ?", f.CompetenceMonth)
 	}
@@ -275,10 +360,13 @@ func (r *TransactionRepository) List(ctx context.Context, householdID string, f 
 	if len(categorias) > 0 {
 		q = q.Where("category_id IN ?", categorias)
 	}
+	if f.Uncategorized {
+		q = q.Where("category_id IS NULL").Where("kind IN ?", categorizableKinds)
+	}
 	// O filtro de tipo entra JUNTO dos filtros de janela e ANTES do cursor: a
 	// ordem dos parâmetros do comando fica a mesma da do Summary, e o cursor
 	// continua sendo a última cláusula — a que muda de página para página.
-	q, err := aplicarGrupoDeTipo(q, f.KindGroup, f.InvestmentCategoryIDs)
+	q, err = r.aplicarGrupoDeTipo(ctx, q, householdID, f.Scope, f.KindGroup, f.InvestmentCategoryIDs)
 	if err != nil {
 		return nil, fmt.Errorf("listando lançamentos: %w", err)
 	}
@@ -287,7 +375,17 @@ func (r *TransactionRepository) List(ctx context.Context, householdID string, f 
 		q = q.Where("occurred_on < ? OR (occurred_on = ? AND id < ?)", on, on, f.Cursor.ID)
 	}
 
-	var rows []Transaction
+	if f.Scope == transaction.ScopeLedger {
+		entrada, err := r.entradaNoCartao(ctx, householdID)
+		if err != nil {
+			return nil, fmt.Errorf("listando lançamentos: %w", err)
+		}
+		q = q.Select(listaProjecao, transaction.KindTransferOut, entrada)
+	} else {
+		q = q.Select(listaProjecaoCartao)
+	}
+
+	var rows []transactionRow
 	err = q.Order("occurred_on DESC, id DESC").Limit(pageSize(f.Limit)).Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("listando lançamentos: %w", err)
@@ -295,7 +393,7 @@ func (r *TransactionRepository) List(ctx context.Context, householdID string, f 
 
 	out := make([]transaction.Transaction, 0, len(rows))
 	for i := range rows {
-		out = append(out, *toTransactionEntity(&rows[i]))
+		out = append(out, rows[i].entidade())
 	}
 	return out, nil
 }
@@ -329,13 +427,24 @@ type summaryRow struct {
 // A segunda tem DOIS `?`, e os dois recebem o MESMO conjunto: o dinheiro
 // marcado e a contagem marcada são perguntas diferentes sobre as MESMAS
 // linhas, e é por saírem da mesma varredura que elas não podem discordar.
+//
+// As duas leem a TABELA DERIVADA de Summary, em que a coluna `flow` já diz se a
+// linha é pagamento de fatura.
 const (
-	summaryProjecao = "kind AS kind, COUNT(*) AS cnt, COALESCE(SUM(amount_cents), 0) AS total, " +
+	summaryProjecao = "flow AS kind, COUNT(*) AS cnt, COALESCE(SUM(amount_cents), 0) AS total, " +
 		"SUM(CASE WHEN category_id IS NULL THEN 1 ELSE 0 END) AS uncategorized"
 
 	summaryProjecaoComMarcados = summaryProjecao +
 		", COALESCE(SUM(CASE WHEN category_id IN (?) THEN amount_cents ELSE 0 END), 0) AS marked_total" +
 		", SUM(CASE WHEN category_id IN (?) THEN 1 ELSE 0 END) AS marked_cnt"
+
+	// summaryLinhas é a consulta INTERNA na movimentação. Os três `?` são
+	// transfer_out, entradaNoCartao e FlowCardPayment.
+	summaryLinhas = "category_id, amount_cents, CASE WHEN " + ehPagamentoDeFatura +
+		" THEN ? ELSE kind END AS flow"
+
+	// summaryLinhasCartao é a interna no cartão, onde não há pagamento.
+	summaryLinhasCartao = "category_id, amount_cents, kind AS flow"
 )
 
 // Summary agrega a MESMA janela da listagem em UMA consulta.
@@ -369,22 +478,31 @@ const (
 // hoje (`GROUP BY kind`), e é a única parametrizada.
 //
 // Com o conjunto VAZIO — o caso de toda casa no dia da entrega — as colunas
-// condicionais NÃO entram na consulta: o SQL emitido é, byte a byte, o que era
-// emitido antes do E7, e `IN ()` não aparece em dialeto nenhum (ADR-029f).
+// condicionais NÃO entram na consulta, e `IN ()` não aparece em dialeto nenhum
+// (ADR-029f).
+//
+// # Por que uma tabela derivada (spec 0011)
+//
+// O pagamento de fatura é uma linha própria do resumo, e o que o distingue é
+// uma SUBCONSULTA sobre o grupo. Ela não pode ir para dentro de um agregado
+// (`SUM(CASE WHEN … IN (SELECT …))` é erro no SQL Server) nem para o GROUP BY
+// (gorm.DB.Group não aceita bind). Então a consulta interna calcula `flow` por
+// linha e a externa agrupa por ele, como coluna comum: continua sendo UM
+// comando, com uma leitura só da janela.
 //
 // # O filtro de tipo NÃO entra aqui (spec 0004 §12, emenda E2d)
 //
-// O `WHERE` deste resumo é o MESMO para as cinco opções de `kindGroup`, e isso
+// O `WHERE` deste resumo é o MESMO para as seis opções de `kindGroup`, e isso
 // é desenho, não esquecimento: `InvestedCents`/`RedeemedCents` não descrevem a
 // janela — descrevem o que SAIU de receita e despesa (ADR-029e) —, e é deles
 // que vive a frase "Fora destes números: R$ X em aportes" (spec 0006 §3.5.2).
 // Filtrar o resumo por tipo apagaria a explicação exatamente sob
 // `?tipo=despesas`, que é onde a omissão é maior.
 //
-// A distinção entre os cinco recortes vive na PROJEÇÃO (`marked_total` e
+// A distinção entre os recortes vive na PROJEÇÃO (`marked_total` e
 // `marked_cnt` por kind) e na aritmética que o SERVIÇO faz sobre
-// Summary.ByKind. Uma consulta, cinco respostas que não podem discordar entre
-// si — cinco WHEREs diferentes poderiam, sob escrita concorrente.
+// Summary.ByKind. Uma consulta, seis respostas que não podem discordar entre
+// si — seis WHEREs diferentes poderiam, sob escrita concorrente.
 // TestSummaryEmiteOMesmoSQLParaOsCincoGruposDeTipo compara o comando EMITIDO
 // e existe para o dia em que alguém tentar mover isto de volta para o WHERE.
 func (r *TransactionRepository) Summary(ctx context.Context, householdID string, f transaction.SummaryFilter) (transaction.Summary, error) {
@@ -396,8 +514,8 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 	// allowlist chegando aqui é defeito de ligação, e devolver o resumo como
 	// se nada fosse deixaria o serviço dobrar números sobre um recorte que
 	// ninguém sabe qual é. Defesa em profundidade — a borda já respondeu 400.
-	if !transaction.ValidKindGroup(f.KindGroup) {
-		return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", transaction.ErrUnknownKindGroup)
+	if err := conferirGrupo(f.Scope, f.KindGroup); err != nil {
+		return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", err)
 	}
 	// Mesma regra de List, e UMA só para as duas: `investment` com conjunto
 	// vazio é erro, nunca "todas as categorias". Quem chama faz o
@@ -406,7 +524,10 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 		return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", transaction.ErrEmptyCategoryFilter)
 	}
 
-	q := r.scope(ctx, householdID)
+	q, err := r.scopeDoLado(ctx, householdID, f.Scope)
+	if err != nil {
+		return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", err)
+	}
 	if f.CompetenceMonth != "" {
 		q = q.Where("competence_month = ?", f.CompetenceMonth)
 	}
@@ -424,6 +545,21 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 	if len(categorias) > 0 {
 		q = q.Where("category_id IN ?", categorias)
 	}
+	if f.Uncategorized {
+		q = q.Where("category_id IS NULL").Where("kind IN ?", categorizableKinds)
+	}
+
+	if f.Scope == transaction.ScopeLedger {
+		entrada, err := r.entradaNoCartao(ctx, householdID)
+		if err != nil {
+			return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", err)
+		}
+		q = q.Select(summaryLinhas, transaction.KindTransferOut, entrada, transaction.FlowCardPayment)
+	} else {
+		q = q.Select(summaryLinhasCartao)
+	}
+	q = r.conn(ctx).Table("(?) AS linhas", q)
+
 	if len(marcadas) == 0 {
 		q = q.Select(summaryProjecao)
 	} else {
@@ -433,8 +569,8 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 	}
 
 	var rows []summaryRow
-	err := q.
-		Group("kind").
+	err = q.
+		Group("flow").
 		Scan(&rows).Error
 	if err != nil {
 		return transaction.Summary{}, fmt.Errorf("resumindo lançamentos: %w", err)
@@ -453,13 +589,17 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 		case transaction.KindExpense:
 			// Despesa marcada é APORTE: dinheiro que saiu da conta.
 			out.InvestedCents = row.MarkedTotal
-			out.ExpenseCents = row.Total - row.MarkedTotal
+			out.ExpenseCents += row.Total - row.MarkedTotal
 			out.Uncategorized += row.Uncategorized
+		case transaction.FlowCardPayment:
+			// Pagamento de fatura é despesa da movimentação. Não é pendência
+			// nem aporte: transferência não tem categoria (ADR-016).
+			out.ExpenseCents += row.Total
 		}
-		// Transferência entra só na contagem: ela aparece na lista, mas não é
-		// receita nem despesa (ADR-016), e não tem categoria por desenho —
-		// contá-la como "sem categoria" viraria uma pendência que ninguém
-		// consegue resolver. E, sem categoria, ela também nunca é marcada.
+		// As demais transferências entram só na contagem: aparecem na lista, mas não são
+		// receita nem despesa (ADR-016), e não têm categoria por desenho —
+		// contá-las como "sem categoria" viraria uma pendência que ninguém
+		// consegue resolver. E, sem categoria, também nunca são marcadas.
 
 		// A linha CRUA também sai, para o serviço montar os cinco recortes do
 		// filtro de tipo por aritmética sobre estes mesmos números (E2d).
@@ -473,7 +613,7 @@ func (r *TransactionRepository) Summary(ctx context.Context, householdID string,
 			MarkedCount:      row.MarkedCnt,
 		})
 	}
-	// Ordem estável, feita em Go sobre no máximo 4 itens: a ordem em que o
+	// Ordem estável, feita em Go sobre no máximo 5 itens: a ordem em que o
 	// banco devolve os grupos é a última diferença de dialeto que sobraria
 	// aqui (collation), e o serviço não pode depender dela.
 	slices.SortFunc(out.ByKind, func(a, b transaction.SummaryKindTotals) int {
@@ -1051,7 +1191,7 @@ type uncategorizedProjection struct {
 // Usa ix_transactions_competence (household_id, competence_month); a ordem é
 // constante no código (P6) e serve para a prévia ser REPRODUZÍVEL — a mesma
 // pergunta devolve a mesma lista, na mesma ordem, nos quatro dialetos.
-func (r *TransactionRepository) ListUncategorized(ctx context.Context, householdID, competenceMonth string, limit int) ([]transaction.UncategorizedRow, error) {
+func (r *TransactionRepository) ListUncategorized(ctx context.Context, householdID, competenceMonth string, lado transaction.AccountScope, limit int) ([]transaction.UncategorizedRow, error) {
 	// Mês vazio é ERRO, e não "todos os meses": seria a casa inteira numa
 	// consulta que a tela pede por mês.
 	if competenceMonth == "" {
@@ -1061,8 +1201,13 @@ func (r *TransactionRepository) ListUncategorized(ctx context.Context, household
 		return nil, fmt.Errorf("listar lançamentos sem categoria exige um limite positivo")
 	}
 
+	q, err := r.scopeDoLado(ctx, householdID, lado)
+	if err != nil {
+		return nil, fmt.Errorf("listando lançamentos sem categoria: %w", err)
+	}
+
 	var rows []uncategorizedProjection
-	err := r.scope(ctx, householdID).
+	err = q.
 		Where("competence_month = ?", competenceMonth).
 		Where("category_id IS NULL").
 		Where("kind IN ?", categorizableKinds).
@@ -1186,8 +1331,11 @@ func (r *TransactionRepository) ListTransferLegs(ctx context.Context, householdI
 		return nil, fmt.Errorf("filtro por contraparte exige a conta")
 	}
 
-	q := r.scope(ctx, householdID).
-		Where("competence_month = ?", f.CompetenceMonth)
+	q, err := r.scopeSemCartao(ctx, householdID)
+	if err != nil {
+		return nil, fmt.Errorf("listando transferências: %w", err)
+	}
+	q = q.Where("competence_month = ?", f.CompetenceMonth)
 	if f.AccountID == "" {
 		q = q.Where("kind = ?", transaction.KindTransferOut)
 	} else {
@@ -1208,7 +1356,7 @@ func (r *TransactionRepository) ListTransferLegs(ctx context.Context, householdI
 	}
 
 	var rows []Transaction
-	err := q.Order("occurred_on DESC, id DESC").Limit(pageSize(f.Limit)).Find(&rows).Error
+	err = q.Order("occurred_on DESC, id DESC").Limit(pageSize(f.Limit)).Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("listando transferências: %w", err)
 	}
@@ -1275,8 +1423,13 @@ func (r *TransactionRepository) TransferLegsOfMonth(ctx context.Context, househo
 		return nil, fmt.Errorf("somar transferências exige um limite positivo")
 	}
 
+	q, err := r.scopeSemCartao(ctx, householdID)
+	if err != nil {
+		return nil, fmt.Errorf("carregando pernas do mês: %w", err)
+	}
+
 	var rows []transferLegProjection
-	err := r.scope(ctx, householdID).
+	err = q.
 		Where("competence_month = ?", competenceMonth).
 		Where("kind IN ?", transferKinds).
 		Where("transfer_group_id IS NOT NULL").
@@ -1571,11 +1724,17 @@ func (r *TransactionRepository) ListTransferCandidates(ctx context.Context, hous
 		return nil, fmt.Errorf("listar candidatas a transferência exige um limite positivo")
 	}
 
+	movimentacao, err := r.contasDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("listando candidatas a transferência: %w", err)
+	}
+
 	var rows []transferCandidateProjection
-	err := r.scope(ctx, householdID).
+	err = r.scope(ctx, householdID).
 		Where("competence_month = ?", competenceMonth).
 		Where("transfer_group_id IS NULL").
 		Where(despesaDeFaturaFicaDeFora, transaction.KindExpense).
+		Where(despesaForaDoCartao, transaction.KindExpense, movimentacao).
 		Where("kind IN ?", categorizableKinds).
 		Select("id", "account_id", "kind", "amount_cents", "occurred_on", "description", "description_norm").
 		Order("occurred_on ASC, id ASC").
@@ -1613,12 +1772,18 @@ func (r *TransactionRepository) IncomeExpenseInWindow(ctx context.Context, house
 	from := shiftDays(minDate, -transaction.DedupWindowDays)
 	to := shiftDays(maxDate, transaction.DedupWindowDays)
 
+	movimentacao, err := r.contasDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("carregando janela de espelhos: %w", err)
+	}
+
 	var rows []transferCandidateProjection
-	err := r.scope(ctx, householdID).
+	err = r.scope(ctx, householdID).
 		Where("occurred_on >= ?", from.String()).
 		Where("occurred_on <= ?", to.String()).
 		Where("transfer_group_id IS NULL").
 		Where(despesaDeFaturaFicaDeFora, transaction.KindExpense).
+		Where(despesaForaDoCartao, transaction.KindExpense, movimentacao).
 		Where("kind IN ?", categorizableKinds).
 		Select("id", "account_id", "kind", "amount_cents", "occurred_on", "description", "description_norm").
 		Order("occurred_on ASC, id ASC").
@@ -1705,12 +1870,21 @@ func (r *TransactionRepository) ConvertToTransferPair(ctx context.Context, house
 	if pernas[1].id < pernas[0].id {
 		pernas[0], pernas[1] = pernas[1], pernas[0]
 	}
+	movimentacao, err := r.contasDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return fmt.Errorf("convertendo lançamento em perna de transferência: %w", err)
+	}
 	for _, perna := range pernas {
 		res := r.scope(ctx, householdID).
 			Where("id = ?", perna.id).
 			Where("account_id = ?", perna.conta).
 			Where("transfer_group_id IS NULL").
 			Where("kind = ?", perna.de).
+			// Os mesmos dois filtros da LEITURA das candidatas, repetidos na
+			// escrita: compra de fatura ou de cartão nunca vira transfer_out,
+			// e a conta pode ter virado cartão entre uma e outra.
+			Where(despesaDeFaturaFicaDeFora, transaction.KindExpense).
+			Where(despesaForaDoCartao, transaction.KindExpense, movimentacao).
 			Updates(map[string]any{
 				"kind":              perna.para,
 				"transfer_group_id": p.TransferGroupID,
@@ -1795,8 +1969,13 @@ func (r *TransactionRepository) SumInvestmentsByMonth(ctx context.Context, house
 		return nil, transaction.ErrTooManyCategories
 	}
 
+	q, err := r.scopeDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("somando investimentos por mês: %w", err)
+	}
+
 	var rows []investmentMonthRow
-	err := r.scope(ctx, householdID).
+	err = q.
 		Where("kind IN ?", categorizableKinds).
 		Where("category_id IN ?", ids).
 		Where("competence_month >= ?", fromMonth).
@@ -1872,7 +2051,11 @@ func (r *TransactionRepository) ListByCategories(ctx context.Context, householdI
 		return nil, transaction.ErrTooManyCategories
 	}
 
-	q := r.scope(ctx, householdID).
+	q, err := r.scopeDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("listando lançamentos por categoria: %w", err)
+	}
+	q = q.
 		Where("competence_month = ?", f.CompetenceMonth).
 		Where("kind IN ?", categorizableKinds).
 		Where("category_id IN ?", ids)
@@ -1925,8 +2108,13 @@ func (r *TransactionRepository) ListIncomeExpenseOfMonth(ctx context.Context, ho
 		return nil, fmt.Errorf("listar receitas e despesas do mês exige um limite positivo")
 	}
 
+	q, err := r.scopeDoLado(ctx, householdID, transaction.ScopeLedger)
+	if err != nil {
+		return nil, fmt.Errorf("listando receitas e despesas do mês: %w", err)
+	}
+
 	var rows []categorizableProjection
-	err := r.scope(ctx, householdID).
+	err = q.
 		Where("competence_month = ?", competenceMonth).
 		Where("kind IN ?", categorizableKinds).
 		Select("id", "kind", "description", "description_norm", "category_id").

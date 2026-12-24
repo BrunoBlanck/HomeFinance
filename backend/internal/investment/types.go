@@ -30,6 +30,13 @@
 // perguntas diferentes para o mesmo número é como se começa a ter dois
 // números.
 //
+// # Cartão fica de fora
+//
+// Tudo aqui é MOVIMENTAÇÃO (spec 0011): lançamento de conta de cartão não é
+// somado, listado nem marcado, mesmo com categoria de investimento. O corte é
+// fixo nas consultas do repositório, e o aporte no cartão aparece em
+// GET /card/reports/by-category.
+//
 // # Regras que o pacote sustenta
 //
 //   - toda consulta e toda escrita são escopadas pelo household_id do TOKEN
@@ -220,7 +227,8 @@ type Ledger interface {
 	ListByCategories(ctx context.Context, householdID string, f transaction.CategoryListFilter) ([]transaction.Transaction, error)
 
 	// ListIncomeExpenseOfMonth é a matéria-prima do detect: as receitas e
-	// despesas vivas do mês COM e SEM categoria, numa consulta só.
+	// despesas vivas da movimentação no mês, COM e SEM categoria, numa consulta
+	// só. Linha de cartão não vem, então não entra no teto nem é marcada.
 	ListIncomeExpenseOfMonth(ctx context.Context, householdID, competenceMonth string, limit int) ([]transaction.CategorizableRow, error)
 
 	// SetCategoryWhereNull marca o que está VAZIO. O `category_id IS NULL`

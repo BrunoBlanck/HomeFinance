@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/brunorblanck/homefinance/backend/internal/account"
 	"github.com/brunorblanck/homefinance/backend/internal/audit"
 	"github.com/brunorblanck/homefinance/backend/internal/civil"
 	"github.com/brunorblanck/homefinance/backend/internal/textmatch"
@@ -22,6 +23,10 @@ import (
 // próxima importação da outra conta (ADR-028a). Como no auto-categorize, a
 // prévia nunca é confiada: a confirmação recalcula tudo dentro de UMA
 // transação e converte com UPDATE condicional, tudo ou nada.
+//
+// Ele LÊ os dois lados e RESPONDE só sobre a movimentação (spec 0011): o par
+// conta → cartão é pagamento de fatura e sai à parte, descrito só pela perna da
+// conta. Nenhum campo da resposta carrega linha de cartão.
 
 // TransferUnpairedNoMirror é o único motivo de "sem par" desta emenda
 // (TransferDetectUnpairedReason do contrato): bate com palavra-chave de
@@ -47,12 +52,35 @@ type TransferDetectInput struct {
 // o número de pares CONVERTIDOS (cada um conferido com duas linhas afetadas) e
 // as listas vêm vazias. Unpaired é sempre a contagem completa das candidatas
 // sem espelho.
+//
+// Os quatro falam SÓ de movimentação. CardPaymentsPaired conta os pagamentos de
+// fatura à parte: o total de pares é a SOMA dele com Paired, e quem pergunta "há
+// o que converter?" olha os dois.
 type TransferDetectView struct {
-	Month         string                       `json:"month"`
-	Paired        int64                        `json:"paired"`
-	Unpaired      int64                        `json:"unpaired"`
-	Items         []TransferDetectItemView     `json:"items"`
-	UnpairedItems []TransferDetectUnpairedView `json:"unpairedItems"`
+	Month              string                          `json:"month"`
+	Paired             int64                           `json:"paired"`
+	Unpaired           int64                           `json:"unpaired"`
+	Items              []TransferDetectItemView        `json:"items"`
+	UnpairedItems      []TransferDetectUnpairedView    `json:"unpairedItems"`
+	CardPaymentsPaired int64                           `json:"cardPaymentsPaired"`
+	CardPayments       []TransferDetectCardPaymentView `json:"cardPayments"`
+}
+
+// TransferDetectCardPaymentView é UM pagamento de fatura da prévia (schema
+// TransferDetectCardPayment). Só a perna da CONTA: id, data, conta e descrição
+// da linha do cartão não têm campo aqui, e a ausência é o desenho.
+//
+// MatchedKeyword é a palavra CADASTRADA PELA CASA que decidiu o par, inclusive
+// quando quem casou foi a entrada no cartão — nunca o texto dela.
+type TransferDetectCardPaymentView struct {
+	TransactionID  string     `json:"transactionId"`
+	OccurredOn     civil.Date `json:"occurredOn"`
+	AccountID      string     `json:"accountId"`
+	AccountName    string     `json:"accountName"`
+	AmountCents    int64      `json:"amountCents"`
+	Description    string     `json:"description"`
+	MatchedKeyword string     `json:"matchedKeyword"`
+	MatchScore     int        `json:"matchScore"`
 }
 
 // TransferDetectItemView é UM par da prévia (schema TransferDetectItem): a
@@ -101,16 +129,35 @@ type parDeTransferencia struct {
 	outAccountID string
 	inID         string
 	inAccountID  string
+
+	// pagamento diz que a entrada é numa conta de CARTÃO: o par quita fatura, e
+	// é contado em CardPaymentsPaired, não em Paired.
+	pagamento bool
 }
 
 // planoDeTransferencias é o resultado do recálculo: os pares que seriam
 // convertidos e a prévia já montada. É o mesmo cálculo em dryRun e na
 // execução real — só a etapa seguinte muda.
+//
+// pares tem os DOIS tipos de par, porque os dois são convertidos; paired e
+// pagos são as contagens completas de cada tipo e somam len(pares).
 type planoDeTransferencias struct {
 	pares         []parDeTransferencia
+	paired        int64
+	pagos         int64
 	unpaired      int64
 	items         []TransferDetectItemView
 	unpairedItems []TransferDetectUnpairedView
+	cardPayments  []TransferDetectCardPaymentView
+}
+
+func novoPlanoDeTransferencias() *planoDeTransferencias {
+	return &planoDeTransferencias{
+		pares:         []parDeTransferencia{},
+		items:         []TransferDetectItemView{},
+		unpairedItems: []TransferDetectUnpairedView{},
+		cardPayments:  []TransferDetectCardPaymentView{},
+	}
 }
 
 // DetectTransfers pareia as receitas e despesas do mês que as palavras-chave
@@ -144,17 +191,21 @@ func (s *Service) DetectTransfers(ctx context.Context, ator Actor, in TransferDe
 			return TransferDetectView{}, err
 		}
 		return TransferDetectView{
-			Month:         in.Month,
-			Paired:        int64(len(plano.pares)),
-			Unpaired:      plano.unpaired,
-			Items:         plano.items,
-			UnpairedItems: plano.unpairedItems,
+			Month:              in.Month,
+			Paired:             plano.paired,
+			Unpaired:           plano.unpaired,
+			Items:              plano.items,
+			UnpairedItems:      plano.unpairedItems,
+			CardPaymentsPaired: plano.pagos,
+			CardPayments:       plano.cardPayments,
 		}, nil
 	}
 
-	var convertidos int64
-	var semPar int64
+	var convertidos, pagos, semPar int64
 	err := s.tx.Do(ctx, func(ctx context.Context) error {
+		// Zerados a cada tentativa: o Transactor pode chamar a função de novo.
+		convertidos, pagos = 0, 0
+
 		plano, err := s.planejarTransferenciasComPrazo(ctx, householdID, in.Month)
 		if err != nil {
 			return err
@@ -177,7 +228,11 @@ func (s *Service) DetectTransfers(ctx context.Context, ator Actor, in TransferDe
 			if err != nil {
 				return fmt.Errorf("convertendo par em transferência: %w", err)
 			}
-			convertidos++
+			if par.pagamento {
+				pagos++
+			} else {
+				convertidos++
+			}
 		}
 
 		// Uma entrada por execução real, com o MÊS como entidade — sem
@@ -195,8 +250,10 @@ func (s *Service) DetectTransfers(ctx context.Context, ator Actor, in TransferDe
 		Unpaired: semPar,
 		// Listas VAZIAS, e não nulas: o contrato publica arrays, e a tela não
 		// distingue "ausente" de "acabou".
-		Items:         []TransferDetectItemView{},
-		UnpairedItems: []TransferDetectUnpairedView{},
+		Items:              []TransferDetectItemView{},
+		UnpairedItems:      []TransferDetectUnpairedView{},
+		CardPaymentsPaired: pagos,
+		CardPayments:       []TransferDetectCardPaymentView{},
 	}, nil
 }
 
@@ -274,9 +331,13 @@ func (s *Service) planejarTransferencias(ctx context.Context, householdID, month
 		return nil, fmt.Errorf("carregando contas da casa: %w", err)
 	}
 	ativas := make(map[string]string, len(contas))
+	cartoes := map[string]struct{}{}
 	for i := range contas {
 		if contas[i].ArchivedAt == nil && contas[i].DeletedAt == nil {
 			ativas[contas[i].ID] = contas[i].Name
+			if contas[i].Kind == account.KindCreditCard {
+				cartoes[contas[i].ID] = struct{}{}
+			}
 		}
 	}
 
@@ -323,14 +384,9 @@ func (s *Service) planejarTransferencias(ctx context.Context, householdID, month
 		}
 	}
 
-	plano := &planoDeTransferencias{
-		pares:         []parDeTransferencia{},
-		items:         []TransferDetectItemView{},
-		unpairedItems: []TransferDetectUnpairedView{},
-	}
 	if len(pontuacoes) == 0 {
 		// Nenhuma candidata: não há janela a consultar nem par a montar.
-		return plano, nil
+		return novoPlanoDeTransferencias(), nil
 	}
 
 	espelhos, err := s.repo.IncomeExpenseInWindow(ctx, householdID, minData, maxData, MaxTransferMirrorRows+1)
@@ -363,7 +419,7 @@ func (s *Service) planejarTransferencias(ctx context.Context, householdID, month
 		}
 	}
 
-	return parearTransferencias(ctx, candidatas, espelhos, ativas, pontuacoes)
+	return parearTransferencias(ctx, candidatas, espelhos, ativas, cartoes, pontuacoes)
 }
 
 // chaveDeEspelho indexa o pool por (kind, valor): a candidata procura o
@@ -445,19 +501,22 @@ func (o *orcamentoDeComparacoes) esgotado() bool { return o.restante <= 0 }
 // o par legítimo (spec §13.1.5) e torna `pares` e `unpairedItems` conjuntos
 // disjuntos por construção.
 //
+// `cartoes` é o subconjunto de `ativas` que é cartão de crédito (spec 0011). Ele
+// não muda QUEM pareia com quem — só onde o resultado aparece: entrada em cartão
+// faz do par um pagamento de fatura, e candidata de cartão sem espelho some do
+// "sem par", que fala só de movimentação. A despesa de cartão é recusada nos
+// dois papéis; o repositório já não a devolve, e aqui é defesa em profundidade.
+//
 // As listas param em MaxTransferDetectListed; as contagens são completas.
 func parearTransferencias(
 	ctx context.Context,
 	candidatas []TransferCandidateRow,
 	pool []TransferCandidateRow,
 	ativas map[string]string,
+	cartoes map[string]struct{},
 	pontuacoes map[string]textmatch.Match,
 ) (*planoDeTransferencias, error) {
-	plano := &planoDeTransferencias{
-		pares:         []parDeTransferencia{},
-		items:         []TransferDetectItemView{},
-		unpairedItems: []TransferDetectUnpairedView{},
-	}
+	plano := novoPlanoDeTransferencias()
 
 	indice := make(indiceDeEspelhos, len(pool))
 	for i := range pool {
@@ -467,6 +526,9 @@ func parearTransferencias(
 		}
 		if l.Kind != KindIncome && l.Kind != KindExpense {
 			continue // perna de transferência nunca é espelho: já tem par
+		}
+		if compraNoCartao(l, cartoes) {
+			continue
 		}
 		k := chaveDeEspelho{kind: l.Kind, cents: l.AmountCents}
 		porDia := indice[k]
@@ -524,7 +586,7 @@ func parearTransferencias(
 		}
 
 		t := &candidatas[i]
-		pontuacao, elegivel := candidataElegivel(t, ativas, pontuacoes)
+		pontuacao, elegivel := candidataElegivel(t, ativas, cartoes, pontuacoes)
 		if !elegivel {
 			continue
 		}
@@ -550,12 +612,32 @@ func parearTransferencias(
 		if saida.Kind != KindExpense {
 			saida, entrada = entrada, saida
 		}
+		_, pagamento := cartoes[entrada.AccountID]
 		plano.pares = append(plano.pares, parDeTransferencia{
 			outID:        saida.ID,
 			outAccountID: saida.AccountID,
 			inID:         entrada.ID,
 			inAccountID:  entrada.AccountID,
+			pagamento:    pagamento,
 		})
+		if pagamento {
+			// Nada de `entrada` entra aqui: a linha do cartão não é publicada.
+			plano.pagos++
+			if len(plano.cardPayments) < MaxTransferDetectListed {
+				plano.cardPayments = append(plano.cardPayments, TransferDetectCardPaymentView{
+					TransactionID:  saida.ID,
+					OccurredOn:     saida.OccurredOn,
+					AccountID:      saida.AccountID,
+					AccountName:    ativas[saida.AccountID],
+					AmountCents:    saida.AmountCents,
+					Description:    saida.Description,
+					MatchedKeyword: pontuacao.Keyword,
+					MatchScore:     pontuacao.Score,
+				})
+			}
+			continue
+		}
+		plano.paired++
 		if len(plano.items) < MaxTransferDetectListed {
 			plano.items = append(plano.items, TransferDetectItemView{
 				OutTransactionID: saida.ID,
@@ -584,12 +666,15 @@ func parearTransferencias(
 		}
 
 		t := &candidatas[i]
-		pontuacao, elegivel := candidataElegivel(t, ativas, pontuacoes)
+		pontuacao, elegivel := candidataElegivel(t, ativas, cartoes, pontuacoes)
 		if !elegivel {
 			continue
 		}
 		if _, pareada := reivindicadas[t.ID]; pareada {
 			continue
+		}
+		if _, noCartao := cartoes[t.AccountID]; noCartao {
+			continue // linha de cartão não aparece nem é contada (spec 0011)
 		}
 		// O repositório devolve ids únicos; a guarda existe para uma lista
 		// repetida nunca inflar a contagem que a tela mostra.
@@ -617,12 +702,22 @@ func parearTransferencias(
 	return plano, nil
 }
 
+// compraNoCartao informa se a linha é a DESPESA de um cartão: ela é compra, e
+// nunca vira transfer_out — o total da fatura encolheria (spec 0011 §3).
+func compraNoCartao(l *TransferCandidateRow, cartoes map[string]struct{}) bool {
+	if l.Kind != KindExpense {
+		return false
+	}
+	_, noCartao := cartoes[l.AccountID]
+	return noCartao
+}
+
 // candidataElegivel diz se a linha participa do pareamento e devolve a
 // pontuação que a qualificou: receita ou despesa, de conta ATIVA, que bateu
-// com palavra-chave de conta. Está numa função porque as duas passadas
-// precisam da MESMA definição — se divergirem, uma linha some das duas listas
-// ou aparece nas duas.
-func candidataElegivel(t *TransferCandidateRow, ativas map[string]string, pontuacoes map[string]textmatch.Match) (textmatch.Match, bool) {
+// com palavra-chave de conta e não é compra no cartão. Está numa função porque
+// as duas passadas precisam da MESMA definição — se divergirem, uma linha some
+// das duas listas ou aparece nas duas.
+func candidataElegivel(t *TransferCandidateRow, ativas map[string]string, cartoes map[string]struct{}, pontuacoes map[string]textmatch.Match) (textmatch.Match, bool) {
 	pontuacao, casou := pontuacoes[t.ID]
 	if !casou {
 		return textmatch.Match{}, false // não bateu com palavra de conta
@@ -631,6 +726,9 @@ func candidataElegivel(t *TransferCandidateRow, ativas map[string]string, pontua
 		return textmatch.Match{}, false // par só nasce entre contas ativas
 	}
 	if t.Kind != KindIncome && t.Kind != KindExpense {
+		return textmatch.Match{}, false
+	}
+	if compraNoCartao(t, cartoes) {
 		return textmatch.Match{}, false
 	}
 	return pontuacao, true

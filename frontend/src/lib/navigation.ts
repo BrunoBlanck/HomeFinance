@@ -36,8 +36,8 @@ export type TransferenciaPendente = {
  *  a pessoa deixou de fora — as linhas de *staging* são apagadas no commit, e
  *  depois disso não há como recalcular nenhum dos dois.
  *
- *  Sem isto, o aviso mais importante da tela ("a dívida do cartão não volta a
- *  zero enquanto o pagamento não for registrado") simplesmente não apareceria. */
+ *  Sem isto, o aviso mais importante da tela (Despesas ficou menor que o real e
+ *  a dívida do cartão não diminuiu) simplesmente não apareceria. */
 export type ResumoDaImportacao = {
   resultado: ImportResult
   /** Mês (`AAAA-MM`) em que os lançamentos aparecem — competência, não caixa. */
@@ -47,11 +47,18 @@ export type ResumoDaImportacao = {
   faturaIgnorada?: TransferenciaPendente
 }
 
+/** O que a pessoa vai importar: o extrato de uma conta ou a fatura de um cartão
+ *  (docs/DESIGN.md, spec 0011 (h)). */
+export type OrigemDaImportacao = 'extrato' | 'fatura'
+
 declare module '@tanstack/history' {
   interface HistoryState {
     email?: string
     flash?: Flash
     novaTransferencia?: TransferenciaPendente
     resumoDaImportacao?: ResumoDaImportacao
+    /** Abre `/importar` já nesta opção. Quem manda é o botão `Importar fatura`
+     *  das telas do cartão; ausente, a tela abre em `extrato`. */
+    origemDaImportacao?: OrigemDaImportacao
   }
 }

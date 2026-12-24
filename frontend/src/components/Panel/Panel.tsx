@@ -9,10 +9,9 @@ type PanelProps = {
    *  Duas leituras, e as duas valem: com `title`, ele apenas fixa o id do `<h2>`
    *  gerado; **sem** `title`, ele aponta para um cabeçalho que o próprio
    *  conteúdo renderiza, e é assim que uma `<section>` de `padding="none"`
-   *  ganha nome acessível. Esse caso existe porque `padding="none"` zera
-   *  `--panel-pad` — o cabeçalho do `Panel` ficaria colado na borda —, e é o que
-   *  a tela `/ia` precisa: o `<h2>` numerado mora no conteúdo, com o recuo
-   *  dele, e a `<section>` continua sendo uma região com nome. */
+   *  ganha nome acessível. É o que a tela `/ia` precisa: o `<h2>` numerado mora
+   *  no conteúdo, com o recuo dele, e a `<section>` continua sendo uma região
+   *  com nome. */
   titleId?: string | undefined
   subtitle?: string | undefined
   actions?: ReactNode | undefined

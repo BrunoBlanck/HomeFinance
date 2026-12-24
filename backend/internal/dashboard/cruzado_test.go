@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +35,7 @@ import (
 //
 // Os três números do painel têm de concordar com os de OUTRAS duas telas
 // (`GET /transactions` e `GET /investments`), e cada uma delas nasce de uma
-// consulta diferente sobre as MESMAS linhas: SumMonthByKindAndAccount,
+// consulta diferente sobre as MESMAS linhas: SumMonthByFlow,
 // Summary e SumInvestmentsByMonth. Um dublê por serviço provaria que os dublês
 // concordam entre si — que é exatamente o que nunca esteve em dúvida. O risco
 // real é as três consultas divergirem no predicado, na janela ou no
@@ -115,9 +114,9 @@ func novaPilha(t *testing.T) *pilha {
 			classify.NewLoader(repoCategoria, repoConta), uow, logging.Discard(),
 			investment.WithClock(func() time.Time { return momento }),
 		),
-		// O painel recebe EXATAMENTE os mesmos três repositórios que o
+		// O painel recebe EXATAMENTE os mesmos dois repositórios que o
 		// main.go entrega a ele.
-		painel: dashboard.NewService(repoTx, repoCategoria, repoConta, lg),
+		painel: dashboard.NewService(repoTx, repoCategoria, lg),
 	}
 	p.handler = dashboard.NewHandler(p.painel, lg)
 	return p
@@ -279,8 +278,8 @@ func (p *pilha) montarCasa(t *testing.T, casa, dono string) casaMontada {
 
 // mesDaSpec monta EXATAMENTE o mês do critério 1 da spec §8, contra banco:
 // 3 receitas (R$ 5.000), 2 despesas comuns (R$ 800), 1 aporte de R$ 2.000 e
-// 1 resgate de R$ 350. O aporte vai no CARTÃO, para o critério 10 também
-// atravessar o banco.
+// 1 resgate de R$ 350. Tudo na CONTA CORRENTE — e, no CARTÃO, compra, aporte
+// e estorno, que o painel não pode contar (spec 0011).
 func (p *pilha) mesDaSpec(t *testing.T, c casaMontada) {
 	t.Helper()
 	dia := func(d int) civil.Date { return civil.MustNew(2026, 9, d) }
@@ -289,11 +288,16 @@ func (p *pilha) mesDaSpec(t *testing.T, c casaMontada) {
 	p.lancar(t, c.casa, c.dono, transaction.KindIncome, c.corrente, &c.salario, 150_000, "Freela", dia(6))
 	p.lancar(t, c.casa, c.dono, transaction.KindIncome, c.corrente, nil, 50_000, "Reembolso", dia(7))
 
-	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, &c.mercado, 50_000, "Mercado", dia(8))
-	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, nil, 30_000, "Farmacia", dia(9))
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.corrente, &c.mercado, 50_000, "Mercado", dia(8))
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.corrente, nil, 30_000, "Farmacia", dia(9))
 
-	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, &c.aporteCat, 200_000, "CDB 15 dias", dia(10))
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.corrente, &c.aporteCat, 200_000, "CDB 15 dias", dia(10))
 	p.lancar(t, c.casa, c.dono, transaction.KindIncome, c.corrente, &c.resgateCat, 35_000, "Resgate CDB", dia(11))
+
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, &c.mercado, 61_000, "Mercado no cartao", dia(8))
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, nil, 62_000, "Farmacia no cartao", dia(9))
+	p.lancar(t, c.casa, c.dono, transaction.KindExpense, c.cartao, &c.aporteCat, 63_000, "CDB no cartao", dia(10))
+	p.lancar(t, c.casa, c.dono, transaction.KindIncome, c.cartao, nil, 64_000, "Estorno no cartao", dia(11))
 }
 
 // --- critério 4 -------------------------------------------------------------
@@ -337,9 +341,13 @@ func TestQACruzadoReceitaDoPainelBateComOSummaryDeLancamentos(t *testing.T) {
 	lista = p.resumoDeLancamentos(t, casaA, donoA, mesCruzado)
 	assert.Equal(t, lista.IncomeCents, painel.IncomeCents, "mês completo")
 
-	// E a CONTAGEM também: um número certo com a contagem errada faria a
-	// legenda da faixa mentir.
-	assert.Equal(t, lista.IncomeCents+lista.RedeemedCents-lista.RedeemedCents, painel.IncomeCents)
+	// A despesa bate pela mesma regra, com e sem pagamento de fatura.
+	assert.Equal(t, lista.ExpenseCents, painel.ExpenseCents, "mês completo: despesa")
+	p.transferir(t, casaA, donoA, c.corrente, c.cartao, 91_000, "Fatura", dia(20))
+	painel = p.resumoDoPainel(t, casaA, donoA, mesCruzado)
+	lista = p.resumoDeLancamentos(t, casaA, donoA, mesCruzado)
+	assert.Equal(t, lista.ExpenseCents, painel.ExpenseCents, "com pagamento de fatura")
+	assert.Equal(t, lista.IncomeCents, painel.IncomeCents)
 }
 
 // O critério 1 da spec, AGORA contra banco: os números exatos que o usuário
@@ -358,11 +366,8 @@ func TestQACruzadoNumerosDoCenario1ContraBanco(t *testing.T) {
 	assert.Equal(t, int64(3), v.IncomeCount)
 	assert.Equal(t, int64(165_000), v.InvestmentNetCents, "aporte 200.000 − resgate 35.000")
 	assert.Equal(t, int64(2), v.InvestmentCount, "aportes + resgates, nunca a diferença")
-	// Critério 10, contra banco: o aporte foi lançado NO CARTÃO e não pode
-	// aparecer no gasto do cartão.
-	assert.Equal(t, int64(80_000), v.CreditCardExpenseCents, "R$ 800 de despesa comum, sem o aporte")
-	assert.Equal(t, int64(2), v.CreditCardExpenseCount)
-	assert.Equal(t, int64(1), v.CreditCardAccountCount)
+	assert.Equal(t, int64(80_000), v.ExpenseCents, "R$ 800 de despesa comum, sem o aporte e sem o cartão")
+	assert.Equal(t, int64(2), v.ExpenseCount)
 	assert.Equal(t, int64(2), v.InvestmentCategoryCount)
 }
 
@@ -421,116 +426,68 @@ func TestQACruzadoLiquidoBateComOsTotaisDeInvestimentos(t *testing.T) {
 	}
 }
 
-// --- critérios 6 e 7 --------------------------------------------------------
+// --- transferências e pagamento de fatura --------------------------------------------------------
 
-// Critério 6: uma transferência interna de R$ 1.000 da conta corrente para o
-// cartão não muda NENHUM dos três números.
-//
-// A prova é a comparação do MESMO mês com e sem ela — a SummaryView inteira,
-// campo a campo, e não só os três de dinheiro: uma contagem que se mexesse já
-// seria a perna vazando para dentro da agregação.
-func TestQACruzadoTransferenciaInternaNaoMudaNenhumDosTresNumeros(t *testing.T) {
+// Transferência entre contas e saque do cartão não mudam NENHUM número: a
+// SummaryView inteira é comparada, porque uma contagem que se mexesse já seria a
+// perna vazando para dentro da agregação.
+func TestQACruzadoTransferenciaQueNaoEhPagamentoNaoMudaNada(t *testing.T) {
+	t.Parallel()
+	p := novaPilha(t)
+	c := p.montarCasa(t, casaA, donoA)
+	poupanca := p.conta(t, casaA, "Poupanca", account.KindSavings)
+	cartao2 := p.conta(t, casaA, "Cartao Preto", account.KindCreditCard)
+	p.mesDaSpec(t, c)
+
+	antes := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
+	contagemAntes := p.resumoDeLancamentos(t, casaA, donoA, mesCruzado).Count
+	p.transferir(t, casaA, donoA, c.corrente, poupanca, 250_000, "Reserva", civil.MustNew(2026, 9, 20))
+	p.transferir(t, casaA, donoA, c.cartao, c.corrente, 100_000, "Saque no cartao", civil.MustNew(2026, 9, 21))
+	p.transferir(t, casaA, donoA, c.cartao, cartao2, 50_000, "Entre cartoes", civil.MustNew(2026, 9, 22))
+
+	assert.Equal(t, antes, p.resumoDoPainel(t, casaA, donoA, mesCruzado))
+	// Foram gravadas de verdade: na movimentação, as duas pernas da reserva e a
+	// entrada do saque.
+	assert.Equal(t, contagemAntes+3, p.resumoDeLancamentos(t, casaA, donoA, mesCruzado).Count)
+	// As pernas nem CHEGARAM ao serviço: sem esta asserção o teste passaria com
+	// elas lidas e podadas em Go.
+	assert.Empty(t, p.logs.String(), "nenhuma perna foi lida pela consulta")
+}
+
+// Pagar a fatura soma o valor do pagamento na despesa, uma vez só, e não mexe em
+// mais nada.
+func TestQACruzadoPagarAFaturaSomaNaDespesa(t *testing.T) {
 	t.Parallel()
 	p := novaPilha(t)
 	c := p.montarCasa(t, casaA, donoA)
 	p.mesDaSpec(t, c)
 
 	antes := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-	listaAntes := p.resumoDeLancamentos(t, casaA, donoA, mesCruzado)
+	p.transferir(t, casaA, donoA, c.corrente, c.cartao, 123_000, "Pagamento da fatura", civil.MustNew(2026, 9, 25))
 
-	// R$ 1.000 da corrente para o cartão — que é, literalmente, pagar a
-	// fatura.
-	p.transferir(t, casaA, donoA, c.corrente, c.cartao, 100_000, "Pagamento de fatura", civil.MustNew(2026, 9, 20))
-
-	depois := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-	assert.Equal(t, antes, depois, "transferência interna não entra em NENHUM número do painel")
-
-	// A perna nem CHEGOU ao serviço: se a consulta a tivesse lido, ela cairia
-	// no balde `kind_inesperado` da dobra e sairia um aviso no log. Sem esta
-	// asserção o teste passaria com o `kind IN (income, expense)` removido do
-	// WHERE — os números continuariam certos, e a garantia teria virado sorte.
-	assert.NotContains(t, p.logs.String(), "kind_inesperado",
-		"a perna de transferência não é LIDA, e não podada depois em Go")
-
-	// E não é por a transferência não ter sido gravada: as duas pernas estão
-	// lá, contadas em `count`, e continuam fora de receita e de despesa.
-	listaDepois := p.resumoDeLancamentos(t, casaA, donoA, mesCruzado)
-	assert.Equal(t, listaAntes.Count+2, listaDepois.Count, "as duas pernas foram gravadas de verdade")
-	assert.Equal(t, listaAntes.IncomeCents, listaDepois.IncomeCents)
-	assert.Equal(t, listaAntes.ExpenseCents, listaDepois.ExpenseCents)
+	esperado := antes
+	esperado.ExpenseCents += 123_000
+	esperado.ExpenseCount++
+	assert.Equal(t, esperado, p.resumoDoPainel(t, casaA, donoA, mesCruzado))
+	assert.Empty(t, p.logs.String())
 }
 
-// Critério 7: pagar a fatura do cartão não reduz nem aumenta
-// `creditCardExpenseCents`.
-//
-// O mês tem gasto de cartão de verdade ANTES do pagamento — um teste em que os
-// dois lados são zero provaria apenas que zero é igual a zero. E o pagamento é
-// do valor EXATO da fatura, que é a forma de o defeito aparecer: se a perna
-// `transfer_in` do cartão fosse lida como receita, ou a `transfer_out` como
-// gasto, o número zeraria ou dobraria, e não simplesmente "mudaria um pouco".
-func TestQACruzadoPagarAFaturaNaoMexeNoGastoDoCartao(t *testing.T) {
+// Mês só com compra no cartão: tudo zero no painel, com o contador de estado
+// vazio preenchido.
+func TestQACruzadoMesSoComCartaoEhTodoZero(t *testing.T) {
 	t.Parallel()
 	p := novaPilha(t)
 	c := p.montarCasa(t, casaA, donoA)
-	p.mesDaSpec(t, c)
+	p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.mercado, 60_000, "Mercado", civil.MustNew(2026, 9, 8))
+	p.lancar(t, casaA, donoA, transaction.KindIncome, c.cartao, nil, 5_000, "Estorno", civil.MustNew(2026, 9, 9))
 
-	antes := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-	require.Equal(t, int64(80_000), antes.CreditCardExpenseCents, "o mês tem gasto de cartão de verdade")
-
-	// O pagamento do valor exato da fatura do mês.
-	p.transferir(t, casaA, donoA, c.corrente, c.cartao, antes.CreditCardExpenseCents,
-		"Pagamento da fatura", civil.MustNew(2026, 9, 25))
-
-	depois := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-	assert.Equal(t, antes.CreditCardExpenseCents, depois.CreditCardExpenseCents,
-		"pagar a fatura não é gasto novo, e não desfaz o gasto antigo")
-	assert.Equal(t, antes.CreditCardExpenseCount, depois.CreditCardExpenseCount)
-	assert.Equal(t, antes.IncomeCents, depois.IncomeCents, "e a perna que cai no cartão não é receita")
-	assert.Equal(t, antes.InvestmentNetCents, depois.InvestmentNetCents)
-	assert.NotContains(t, p.logs.String(), "kind_inesperado",
-		"nenhuma das duas pernas foi lida pela consulta")
-}
-
-// Mês em que só houve transferência: os três números são ZERO, com as
-// contagens em zero — e a faixa continua existindo, com os dois contadores de
-// estado vazio preenchidos (é o que deixa a tela dizer "nenhum lançamento" sem
-// esconder que a casa tem cartão e categoria).
-func TestQACruzadoMesSoComTransferenciasEhTodoZero(t *testing.T) {
-	t.Parallel()
-	p := novaPilha(t)
-	c := p.montarCasa(t, casaA, donoA)
-	corrente2 := p.conta(t, casaA, "Poupanca", account.KindSavings)
-
-	p.transferir(t, casaA, donoA, c.corrente, c.cartao, 100_000, "Fatura", civil.MustNew(2026, 9, 3))
-	p.transferir(t, casaA, donoA, c.corrente, corrente2, 250_000, "Reserva", civil.MustNew(2026, 9, 4))
-	p.transferir(t, casaA, donoA, corrente2, c.corrente, 250_000, "Volta", civil.MustNew(2026, 9, 5))
-
-	v := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-
-	assert.Zero(t, v.IncomeCents)
-	assert.Zero(t, v.IncomeCount)
-	assert.Zero(t, v.CreditCardExpenseCents)
-	assert.Zero(t, v.CreditCardExpenseCount)
-	assert.Zero(t, v.InvestmentNetCents)
-	assert.Zero(t, v.InvestmentCount)
-	// Os contadores de estado vazio NÃO são zero: a casa tem cartão e marca
-	// investimento. Zerá-los aqui faria a tela dizer "nenhum cartão
-	// cadastrado" no mês em que só houve transferência.
-	assert.Equal(t, int64(1), v.CreditCardAccountCount)
-	assert.Equal(t, int64(2), v.InvestmentCategoryCount)
-
-	// E o mês existe de verdade: seis pernas gravadas.
-	assert.Equal(t, int64(6), p.resumoDeLancamentos(t, casaA, donoA, mesCruzado).Count)
-
-	// Nenhuma delas chegou à dobra: o log do painel está limpo. Zeros que
-	// viessem de seis linhas descartadas em Go dariam o mesmo resultado na
-	// tela e seriam outra coisa completamente.
-	assert.Empty(t, p.logs.String(), "seis pernas, nenhuma lida pela consulta")
+	assert.Equal(t, dashboard.SummaryView{Month: mesCruzado, InvestmentCategoryCount: 2},
+		p.resumoDoPainel(t, casaA, donoA, mesCruzado))
 }
 
 // --- critério 15: BOLA ------------------------------------------------------
 
-// A casa A tem gasto de cartão e investimento; o token da casa B — com conta e
+// A casa A tem despesa, pagamento de fatura e investimento; o token da casa B — com conta e
 // categoria de nomes IDÊNTICOS — recebe zeros, e nenhum id, nome ou centavo da
 // casa A aparece na resposta nem no log.
 //
@@ -544,11 +501,12 @@ func TestQACruzadoBOLACasaBRecebeZerosSemNadaDaCasaA(t *testing.T) {
 	a := p.montarCasa(t, casaA, donoA)
 	p.montarCasa(t, casaB, donoB)
 	p.mesDaSpec(t, a)
+	p.transferir(t, casaA, donoA, a.corrente, a.cartao, 123_000, "Fatura", civil.MustNew(2026, 9, 25))
 
 	// A casa A tem números; é isso que faz o zero da casa B significar algo.
 	vistaA := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
 	require.NotZero(t, vistaA.IncomeCents)
-	require.NotZero(t, vistaA.CreditCardExpenseCents)
+	require.NotZero(t, vistaA.ExpenseCents)
 	require.NotZero(t, vistaA.InvestmentNetCents)
 
 	rec := p.pelaRota(t, casaB, donoB, "/api/v1/dashboard?month="+mesCruzado)
@@ -560,14 +518,13 @@ func TestQACruzadoBOLACasaBRecebeZerosSemNadaDaCasaA(t *testing.T) {
 
 	assert.Zero(t, vistaB.IncomeCents)
 	assert.Zero(t, vistaB.IncomeCount)
-	assert.Zero(t, vistaB.CreditCardExpenseCents)
-	assert.Zero(t, vistaB.CreditCardExpenseCount)
+	assert.Zero(t, vistaB.ExpenseCents)
+	assert.Zero(t, vistaB.ExpenseCount)
 	assert.Zero(t, vistaB.InvestmentNetCents)
 	assert.Zero(t, vistaB.InvestmentCount)
 	// O que a casa B vê é a SUA própria configuração — e ela é igual à da
-	// casa A em forma, o que torna o teste honesto: os contadores não são
+	// casa A em forma, o que torna o teste honesto: o contador não é
 	// zero, e ainda assim nenhum centavo atravessou.
-	assert.Equal(t, int64(1), vistaB.CreditCardAccountCount)
 	assert.Equal(t, int64(2), vistaB.InvestmentCategoryCount)
 
 	// Nenhum ID da casa A no corpo.
@@ -584,7 +541,7 @@ func TestQACruzadoBOLACasaBRecebeZerosSemNadaDaCasaA(t *testing.T) {
 	// Nenhum CENTAVO da casa A no corpo. (A busca é textual de propósito: ela
 	// pega o número em qualquer campo, inclusive num campo novo que alguém
 	// acrescente amanhã sem pensar no escopo.)
-	for _, centavos := range []string{"500000", "165000", "80000", "200000", "35000"} {
+	for _, centavos := range []string{"500000", "165000", "80000", "200000", "35000", "203000", "123000"} {
 		assert.NotContains(t, corpo, centavos, "centavo da casa A vazou na resposta")
 	}
 
@@ -634,12 +591,12 @@ func TestQACruzadoViradaDoAnoNaoMisturaOsMeses(t *testing.T) {
 
 	// Dezembro de 2026.
 	p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.salario, 400_000, "Salario dez", civil.MustNew(2026, 12, 20))
-	p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.mercado, 60_000, "Ceia", civil.MustNew(2026, 12, 24))
+	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.mercado, 60_000, "Ceia", civil.MustNew(2026, 12, 24))
 	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.aporteCat, 100_000, "Aporte dez", civil.MustNew(2026, 12, 31))
 
 	// Janeiro de 2027 — inclusive o dia 1º, que é o vizinho imediato.
 	p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.salario, 410_000, "Salario jan", civil.MustNew(2027, 1, 1))
-	p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.mercado, 70_000, "Mercado jan", civil.MustNew(2027, 1, 2))
+	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.mercado, 70_000, "Mercado jan", civil.MustNew(2027, 1, 2))
 	p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.resgateCat, 25_000, "Resgate jan", civil.MustNew(2027, 1, 3))
 
 	dez := p.resumoDoPainel(t, casaA, donoA, "2026-12")
@@ -647,12 +604,12 @@ func TestQACruzadoViradaDoAnoNaoMisturaOsMeses(t *testing.T) {
 
 	assert.Equal(t, "2026-12", dez.Month)
 	assert.Equal(t, int64(400_000), dez.IncomeCents)
-	assert.Equal(t, int64(60_000), dez.CreditCardExpenseCents)
+	assert.Equal(t, int64(60_000), dez.ExpenseCents)
 	assert.Equal(t, int64(100_000), dez.InvestmentNetCents, "o aporte de 31/12 é de dezembro")
 
 	assert.Equal(t, "2027-01", jan.Month)
 	assert.Equal(t, int64(410_000), jan.IncomeCents, "o resgate de 03/01 saiu da receita de janeiro")
-	assert.Equal(t, int64(70_000), jan.CreditCardExpenseCents)
+	assert.Equal(t, int64(70_000), jan.ExpenseCents)
 	assert.Equal(t, int64(-25_000), jan.InvestmentNetCents, "janeiro só teve resgate: líquido negativo")
 
 	// Cruzado nos DOIS meses: cada tela lê a mesma janela.
@@ -668,7 +625,7 @@ func TestQACruzadoViradaDoAnoNaoMisturaOsMeses(t *testing.T) {
 	for _, m := range []string{"2026-11", "2027-02"} {
 		v := p.resumoDoPainel(t, casaA, donoA, m)
 		assert.Zero(t, v.IncomeCents, "mês %s", m)
-		assert.Zero(t, v.CreditCardExpenseCents, "mês %s", m)
+		assert.Zero(t, v.ExpenseCents, "mês %s", m)
 		assert.Zero(t, v.InvestmentNetCents, "mês %s", m)
 	}
 }
@@ -734,50 +691,31 @@ func TestQACruzado201CategoriasDeInvestimentoEh500Generico(t *testing.T) {
 	assert.Contains(t, p.logs.String(), "falha no painel", "a razão fica no log")
 }
 
-// Casa com 50 contas, TODAS cartão de crédito — o teto de
-// account.MaxPerHousehold, e o pior caso da dobra: 50 linhas de despesa mais
-// 50 de receita é exatamente o limite estrutural de `2 × MaxPerHousehold`
-// linhas que o serviço aceita.
-func TestQACruzado50ContasTodasCartaoSomamNumUmNumeroSo(t *testing.T) {
+// Casa no teto de contas (account.MaxPerHousehold), metade cartão: a agregação é
+// por fluxo, então o número de contas não muda a quantidade de linhas, e cada
+// pagamento conta uma vez.
+func TestQACruzadoTetoDeContasMetadeCartao(t *testing.T) {
 	t.Parallel()
 	p := novaPilha(t)
 
-	var cartoes []string
-	for i := range account.MaxPerHousehold {
-		cartoes = append(cartoes, p.conta(t, casaA, fmt.Sprintf("Cartao %02d", i), account.KindCreditCard))
-	}
-	require.Len(t, cartoes, 50)
-	aporteCat := p.categoria(t, casaA, "CDB", category.KindInvestment)
-
 	var esperado int64
-	for i, id := range cartoes {
+	pares := account.MaxPerHousehold / 2
+	for i := range pares {
+		corrente := p.conta(t, casaA, fmt.Sprintf("Corrente %02d", i), account.KindChecking)
+		cartao := p.conta(t, casaA, fmt.Sprintf("Cartao %02d", i), account.KindCreditCard)
 		valor := int64(1_000 + i)
-		esperado += valor
-		p.lancar(t, casaA, donoA, transaction.KindExpense, id, nil, valor,
-			fmt.Sprintf("Compra %02d", i), civil.MustNew(2026, 9, 10))
-		// Uma receita na MESMA conta: é o que leva a agregação às 100 linhas.
-		p.lancar(t, casaA, donoA, transaction.KindIncome, id, nil, 100,
-			fmt.Sprintf("Estorno %02d", i), civil.MustNew(2026, 9, 11))
+		dia := civil.MustNew(2026, 9, 10)
+		p.lancar(t, casaA, donoA, transaction.KindExpense, corrente, nil, valor, fmt.Sprintf("Conta %02d", i), dia)
+		p.lancar(t, casaA, donoA, transaction.KindExpense, cartao, nil, 7_777, fmt.Sprintf("Compra %02d", i), dia)
+		p.transferir(t, casaA, donoA, corrente, cartao, 2*valor, fmt.Sprintf("Fatura %02d", i), dia)
+		esperado += 3 * valor
 	}
-	// Um aporte no último cartão, para a subtração do cartão também acontecer
-	// no pior caso.
-	p.lancar(t, casaA, donoA, transaction.KindExpense, cartoes[49], &aporteCat, 700_00,
-		"Aporte no cartao", civil.MustNew(2026, 9, 12))
 
 	v := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-
-	assert.Equal(t, esperado, v.CreditCardExpenseCents, "os 50 cartões num número SÓ")
-	assert.Equal(t, int64(50), v.CreditCardExpenseCount)
-	assert.Equal(t, int64(50), v.CreditCardAccountCount)
-	assert.Equal(t, int64(70_000), v.InvestmentNetCents, "o aporte saiu do cartão e entrou no líquido")
-	assert.Equal(t, int64(50*100), v.IncomeCents)
-
-	// Cruzado: a soma das 50 contas bate com a despesa do mês inteiro menos o
-	// aporte, lida pela outra rota.
-	lista := p.resumoDeLancamentos(t, casaA, donoA, mesCruzado)
-	assert.Equal(t, lista.ExpenseCents, v.CreditCardExpenseCents,
-		"todas as contas são cartão: a despesa do mês É o gasto do cartão")
-	assert.Equal(t, lista.IncomeCents, v.IncomeCents)
+	assert.Equal(t, esperado, v.ExpenseCents)
+	assert.Equal(t, int64(2*pares), v.ExpenseCount)
+	assert.Zero(t, v.IncomeCents)
+	assert.Equal(t, p.resumoDeLancamentos(t, casaA, donoA, mesCruzado).ExpenseCents, v.ExpenseCents)
 }
 
 // --- bordas: o limite do dinheiro -------------------------------------------
@@ -796,7 +734,7 @@ func TestQACruzadoValoresNoLimiteDeMaxAmountCents(t *testing.T) {
 		p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.salario, teto,
 			fmt.Sprintf("Premio %d", i), civil.MustNew(2026, 9, 5+i))
 	}
-	p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.mercado, teto, "Compra", civil.MustNew(2026, 9, 8))
+	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.mercado, teto, "Compra", civil.MustNew(2026, 9, 8))
 	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.aporteCat, teto, "Aporte", civil.MustNew(2026, 9, 9))
 	p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.resgateCat, teto, "Resgate", civil.MustNew(2026, 9, 10))
 
@@ -804,7 +742,7 @@ func TestQACruzadoValoresNoLimiteDeMaxAmountCents(t *testing.T) {
 
 	assert.Equal(t, 3*teto, v.IncomeCents, "quatro linhas de receita no teto, menos o resgate no teto")
 	assert.Equal(t, int64(3), v.IncomeCount, "e a contagem também perde o resgate")
-	assert.Equal(t, teto, v.CreditCardExpenseCents)
+	assert.Equal(t, teto, v.ExpenseCents)
 	assert.Equal(t, int64(0), v.InvestmentNetCents, "aporte no teto − resgate no teto = 0")
 	assert.Equal(t, int64(2), v.InvestmentCount, "zero em centavos, DOIS lançamentos")
 
@@ -830,7 +768,7 @@ func TestQACruzadoAmountNegativoNoBancoNuncaPublicaNumeroNegativo(t *testing.T) 
 	t.Parallel()
 
 	casos := map[string]struct {
-		// acompanhante é um lançamento positivo na MESMA (kind, conta) que
+		// acompanhante é um lançamento positivo no MESMO fluxo que
 		// pode ou não absorver o negativo.
 		acompanhanteCents int64
 		esperaErro        bool
@@ -871,17 +809,17 @@ func TestQACruzadoAmountNegativoNoBancoNuncaPublicaNumeroNegativo(t *testing.T) 
 			require.Equal(t, http.StatusOK, rec.Code, "corpo: %s", corpo)
 			var v dashboard.SummaryView
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
-			// Os QUATRO campos que o contrato publica com `minimum: 0`.
+			// Os campos que o contrato publica com `minimum: 0`.
 			assert.GreaterOrEqual(t, v.IncomeCents, int64(0))
 			assert.GreaterOrEqual(t, v.IncomeCount, int64(0))
-			assert.GreaterOrEqual(t, v.CreditCardExpenseCents, int64(0))
-			assert.GreaterOrEqual(t, v.CreditCardExpenseCount, int64(0))
+			assert.GreaterOrEqual(t, v.ExpenseCents, int64(0))
+			assert.GreaterOrEqual(t, v.ExpenseCount, int64(0))
 		})
 	}
 }
 
 // Adulteração que faz o MARCADO passar do TOTAL na mesma linha agregada: o
-// aporte fica positivo e a despesa comum da mesma conta fica negativa.
+// aporte fica positivo e a despesa comum fica negativa.
 // `0 ≤ marcado ≤ total` é VERIFICADA, não confiada — e violá-la é 500.
 func TestQACruzadoMarcadoAcimaDoTotalNoBancoEh500(t *testing.T) {
 	t.Parallel()
@@ -899,48 +837,34 @@ func TestQACruzadoMarcadoAcimaDoTotalNoBancoEh500(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "investmentNetCents")
 }
 
-// Cartão EXCLUÍDO LOGICAMENTE com gasto vivo no mês.
+// Conta que não está mais viva, com histórico no mês. A API não produz conta
+// excluída com lançamento, mas um restore parcial produz.
 //
-// A API não produz este estado (o UsageChecker responde 422 a quem tenta
-// excluir conta com lançamento), mas um restore parcial produz. O desenho é
-// falha ABERTA (ADR-027f): a conta some da lista da casa, então a linha não é
-// reconhecida como cartão — o gasto sai de `creditCardExpenseCents` e um aviso
-// AGREGADO vai ao log, sem centavos e sem nome. O que NÃO pode acontecer: 500,
-// ou o gasto de um cartão desconhecido virar receita.
-//
-// ⚠️ Isto é diferente de cartão ARQUIVADO (critério 12), que continua contando
-// no gasto: arquivar não apaga o passado, excluir apaga a conta.
-func TestQACruzadoCartaoExcluidoLogicamenteSaiDoGastoSemDerrubarOPainel(t *testing.T) {
+//   - cartão excluído logicamente continua sendo CARTÃO: a compra não reaparece
+//     como despesa, e o pagamento continua sendo pagamento;
+//   - conta que NÃO EXISTE na casa não é de lado nenhum e some (falha fechada).
+func TestQACruzadoContaExcluidaOuOrfaNaoAtravessaOIsolamento(t *testing.T) {
 	t.Parallel()
 	p := novaPilha(t)
 	c := p.montarCasa(t, casaA, donoA)
-	outroCartao := p.conta(t, casaA, "Cartao Preto", account.KindCreditCard)
-
 	p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.mercado, 60_000, "Mercado", civil.MustNew(2026, 9, 8))
-	p.lancar(t, casaA, donoA, transaction.KindExpense, outroCartao, &c.mercado, 25_000, "Farmacia", civil.MustNew(2026, 9, 9))
-	p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.salario, 500_000, "Salario", civil.MustNew(2026, 9, 5))
+	p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.mercado, 25_000, "Farmacia", civil.MustNew(2026, 9, 9))
+	p.transferir(t, casaA, donoA, c.corrente, c.cartao, 40_000, "Fatura", civil.MustNew(2026, 9, 20))
 
 	antes := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-	require.Equal(t, int64(85_000), antes.CreditCardExpenseCents)
-	require.Equal(t, int64(2), antes.CreditCardAccountCount)
+	require.Equal(t, int64(65_000), antes.ExpenseCents)
 
-	// A exclusão lógica, direto na tabela.
 	require.NoError(t, p.db.Gorm().
-		Exec("UPDATE accounts SET deleted_at = ? WHERE id = ?", p.momento, outroCartao).Error)
+		Exec("UPDATE accounts SET deleted_at = ? WHERE id = ?", p.momento, c.cartao).Error)
+	assert.Equal(t, antes, p.resumoDoPainel(t, casaA, donoA, mesCruzado), "cartão excluído logicamente")
 
-	depois := p.resumoDoPainel(t, casaA, donoA, mesCruzado)
-
-	assert.Equal(t, int64(60_000), depois.CreditCardExpenseCents,
-		"o gasto do cartão excluído sai da conta — falha ABERTA, não 500")
-	assert.Equal(t, int64(1), depois.CreditCardExpenseCount)
-	assert.Equal(t, int64(1), depois.CreditCardAccountCount)
-	assert.Equal(t, int64(500_000), depois.IncomeCents, "e a despesa órfã NUNCA vira receita")
-
-	registros := p.logs.String()
-	assert.Equal(t, 1, strings.Count(registros, "\"level\":\"WARN\""), "UM aviso por requisição")
-	assert.Contains(t, registros, "\"conta_desconhecida\":1")
-	assert.NotContains(t, registros, "25000", "centavos nunca vão para o log")
-	assert.NotContains(t, registros, "Cartao Preto", "nome de conta nunca vai para o log")
+	// A conta corrente passa a ser de OUTRA casa: do ponto de vista desta, ela
+	// não existe.
+	require.NoError(t, p.db.Gorm().
+		Exec("UPDATE accounts SET household_id = ? WHERE id = ?", casaB, c.corrente).Error)
+	assert.Equal(t, dashboard.SummaryView{Month: mesCruzado, InvestmentCategoryCount: 2},
+		p.resumoDoPainel(t, casaA, donoA, mesCruzado), "conta órfã some")
+	assert.Zero(t, p.resumoDoPainel(t, casaB, donoB, mesCruzado).ExpenseCents, "e não aparece na outra casa")
 }
 
 // Lançamento EXCLUÍDO LOGICAMENTE não conta em número nenhum — a mesma regra
@@ -956,7 +880,7 @@ func TestQACruzadoLancamentoExcluidoNaoContaEmNumeroNenhum(t *testing.T) {
 	// Uma receita e um aporte a mais, e depois excluídos pela porta da frente.
 	extraReceita := p.lancar(t, casaA, donoA, transaction.KindIncome, c.corrente, &c.salario,
 		777_000, "Receita a excluir", civil.MustNew(2026, 9, 15))
-	extraAporte := p.lancar(t, casaA, donoA, transaction.KindExpense, c.cartao, &c.aporteCat,
+	extraAporte := p.lancar(t, casaA, donoA, transaction.KindExpense, c.corrente, &c.aporteCat,
 		333_000, "Aporte a excluir", civil.MustNew(2026, 9, 16))
 
 	atorTx := transaction.Actor{HouseholdID: casaA, UserID: donoA, IP: "203.0.113.7"}

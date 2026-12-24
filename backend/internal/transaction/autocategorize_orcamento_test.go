@@ -221,14 +221,14 @@ type repoEspiao struct {
 	ctxDaEscrita context.Context
 }
 
-func (r *repoEspiao) ListUncategorized(ctx context.Context, householdID, month string, limite int) ([]transaction.UncategorizedRow, error) {
+func (r *repoEspiao) ListUncategorized(ctx context.Context, householdID, month string, lado transaction.AccountScope, limite int) ([]transaction.UncategorizedRow, error) {
 	if r.tx.dentro {
 		r.leuDentro = true
 	} else {
 		r.leuFora = true
 	}
 	r.ctxDaLeitura = ctx
-	return r.Repository.ListUncategorized(ctx, householdID, month, limite)
+	return r.Repository.ListUncategorized(ctx, householdID, month, lado, limite)
 }
 
 func (r *repoEspiao) SetCategoryWhereNull(ctx context.Context, householdID string, ids []string, categoryID string, at time.Time) (int64, error) {

@@ -23,6 +23,10 @@ import (
 // "todas"), teto de 200 ids, e a allowlist de SetCategoryWhereCurrentIn
 // conferida sobre a categoria ATUAL.
 //
+// O que eles NÃO reproduzem é o corte do cartão (spec 0011): ele mora no SQL, e
+// um fake que o imitasse só provaria a si mesmo. A prova está em
+// isolamento_cartao_test.go, contra SQLite e o repositório real.
+//
 // Eles também CONTAM as chamadas. Não é luxo: os dois critérios mais
 // importantes desta entrega — "casa sem categoria de investimento não consulta
 // nada" e "casa nenhuma enxerga a outra" — passariam num teste que só olhasse

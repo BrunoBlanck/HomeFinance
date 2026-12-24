@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -406,10 +407,23 @@ func fixtureFatura(t *testing.T) []byte {
 // lancamentosDa devolve os lançamentos vivos da casa, ordenados por data.
 func (a *ambiente) lancamentosDa(t *testing.T, householdID, month string) []transaction.Transaction {
 	t.Helper()
-	linhas, err := a.repoTx.List(t.Context(), householdID, transaction.ListFilter{
-		CompetenceMonth: month,
-		Limit:           transaction.MaxPageSize,
+	// A importação grava nos dois lados (spec 0011), então o teste lê os dois.
+	var linhas []transaction.Transaction
+	for _, lado := range []transaction.AccountScope{transaction.ScopeLedger, transaction.ScopeCard} {
+		doLado, err := a.repoTx.List(t.Context(), householdID, transaction.ListFilter{
+			Scope:           lado,
+			CompetenceMonth: month,
+			Limit:           transaction.MaxPageSize,
+		})
+		require.NoError(t, err)
+		linhas = append(linhas, doLado...)
+	}
+	// A ordem é a da listagem: da mais recente para a mais antiga.
+	slices.SortFunc(linhas, func(x, y transaction.Transaction) int {
+		if c := strings.Compare(y.OccurredOn.String(), x.OccurredOn.String()); c != 0 {
+			return c
+		}
+		return strings.Compare(y.ID, x.ID)
 	})
-	require.NoError(t, err)
 	return linhas
 }

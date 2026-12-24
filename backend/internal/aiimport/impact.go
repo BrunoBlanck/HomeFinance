@@ -22,6 +22,9 @@ var errContagemInconsistente = errors.New("contagem de lançamentos da janela fo
 // Só `income`/`expense` de propósito (spec 0010 §4.4): transferência já É
 // transferência — não vira candidata a nada —, e é por isso que ela fica de
 // fora do denominador também.
+//
+// Linha de CARTÃO também não está aqui (spec 0011): GroupByDescription já a
+// deixa de fora no SQL, então ela não entra nem no alcance nem no denominador.
 type periodoAgregado struct {
 	ocorrenciasPorNorm map[string]int64
 	total              int
@@ -119,7 +122,7 @@ func montarMedidor(p *plano, work int64) (*medidor, error) {
 // medir roda o matcher sobre cada descrição da janela e preenche, em cada
 // item de conta, o impacto POR PALAVRA e o TOTAL do item:
 //
-//   - por palavra: quantos lançamentos a palavra alcança com pontuação ≥
+//   - por palavra: quantos lançamentos da movimentação a palavra alcança com pontuação ≥
 //     textmatch.MinScore, contados por ocorrência;
 //   - do item: a UNIÃO — o lançamento alcançado por duas palavras do mesmo
 //     item conta uma vez. Por isso a soma de `byKeyword` pode passar do total.

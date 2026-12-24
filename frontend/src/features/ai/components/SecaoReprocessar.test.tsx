@@ -39,7 +39,16 @@ function deteccao(
   month: string,
   parcial: Partial<TransferDetectResult> = {},
 ): TransferDetectResult {
-  return { month, paired: 0, unpaired: 0, items: [], unpairedItems: [], ...parcial }
+  return {
+    month,
+    paired: 0,
+    unpaired: 0,
+    items: [],
+    unpairedItems: [],
+    cardPaymentsPaired: 0,
+    cardPayments: [],
+    ...parcial,
+  }
 }
 
 function categorizacao(
@@ -275,7 +284,7 @@ describe('SecaoReprocessar', () => {
     expect(detalhes).not.toHaveAttribute('open')
     await user.click(screen.getByText('Ver os 2 lançamentos sem par e o motivo'))
     expect(detalhes).toHaveTextContent(
-      'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada em nenhuma conta da casa. Importe o extrato da outra conta e reprocesse.',
+      'A descrição bate com uma palavra-chave de conta, mas a outra perna não está gravada. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.',
     )
     const semPar = within(detalhes as HTMLElement).getByRole('table')
     expect(semPar).toHaveTextContent('Pix enviado - Bruno')
@@ -664,5 +673,30 @@ describe('SecaoReprocessar', () => {
     expect(within(andamento).getAllByText('sem resposta')).toHaveLength(1)
     // O "5 pares" de um mês trocado NUNCA entra no registro.
     expect((document.querySelector('output') as HTMLElement).textContent).toBe('Julho: 2 pares.')
+  })
+
+  it('janela só com pagamentos de fatura habilita o botão, e a célula Pares diz quantos', async () => {
+    const user = userEvent.setup()
+    rotearApi({
+      detect: (corpo) =>
+        jsonResponse(
+          200,
+          deteccao(corpo.month, { cardPaymentsPaired: corpo.month === '2026-07' ? 1 : 0 }),
+        ),
+      categorize: (corpo) => jsonResponse(200, categorizacao(corpo.month)),
+    })
+    await renderSecao()
+    await conferir(user)
+
+    const tabela = screen.getByRole('table', { name: 'Prévia do reprocessamento por mês' })
+    expect(within(tabela).getAllByText('1 pagamento de fatura')).toHaveLength(1)
+
+    const botao = screen.getByRole('button', { name: 'Reprocessar julho, agosto e setembro' })
+    expect(botao).not.toHaveAttribute('aria-disabled')
+    await user.click(botao)
+
+    expect(await screen.findByText('Julho: 1 pagamento de fatura.')).toBeInTheDocument()
+    const rotulo = await screen.findByText('Pagamentos de fatura')
+    expect(rotulo.nextElementSibling).toHaveTextContent('1')
   })
 })

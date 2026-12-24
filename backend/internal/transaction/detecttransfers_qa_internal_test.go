@@ -175,7 +175,7 @@ func TestQAPareamentoNuncaReivindicaALinhaDuasVezes(t *testing.T) {
 		t.Run(c.nome, func(t *testing.T) {
 			t.Parallel()
 			pontuacoes := proprias(c.linhas...)
-			plano, errPareamento := parearTransferencias(t.Context(), c.linhas, c.linhas, ativas, pontuacoes)
+			plano, errPareamento := parearTransferencias(t.Context(), c.linhas, c.linhas, ativas, nil, pontuacoes)
 			require.NoError(t, errPareamento)
 
 			invariantesDoPlano(t, plano)
@@ -186,7 +186,7 @@ func TestQAPareamentoNuncaReivindicaALinhaDuasVezes(t *testing.T) {
 			}
 			// Determinístico e sem efeito colateral nas entradas: rodar de
 			// novo com as MESMAS fatias dá exatamente o mesmo plano.
-			denovo, errDenovo := parearTransferencias(t.Context(), c.linhas, c.linhas, ativas, pontuacoes)
+			denovo, errDenovo := parearTransferencias(t.Context(), c.linhas, c.linhas, ativas, nil, pontuacoes)
 			require.NoError(t, errDenovo)
 			assert.Equal(t, plano, denovo)
 		})
@@ -238,7 +238,7 @@ func TestQAPareamentoAleatorioMantemOsInvariantes(t *testing.T) {
 				}
 			}
 
-			plano, errPareamento := parearTransferencias(t.Context(), linhas, linhas, ativas, pontuacoes)
+			plano, errPareamento := parearTransferencias(t.Context(), linhas, linhas, ativas, nil, pontuacoes)
 			require.NoError(t, errPareamento)
 			invariantesDoPlano(t, plano)
 
@@ -293,7 +293,7 @@ func TestQAPareamentoFronteiraExataDaJanela(t *testing.T) {
 				t.Context(),
 				[]TransferCandidateRow{tt},
 				[]TransferCandidateRow{tt, m},
-				ativas, pontuacoes,
+				ativas, nil, pontuacoes,
 			)
 			require.NoError(t, errPareamento)
 			invariantesDoPlano(t, plano)
@@ -325,7 +325,7 @@ func TestQAPareamentoIgnoraLinhaQueJaEPernaDeTransferencia(t *testing.T) {
 		t.Context(),
 		[]TransferCandidateRow{tt, perna},
 		[]TransferCandidateRow{tt, perna},
-		ativas, pontuacoes,
+		ativas, nil, pontuacoes,
 	)
 	require.NoError(t, errPareamento)
 	invariantesDoPlano(t, plano)
@@ -349,7 +349,7 @@ func TestQAPareamentoContaArquivadaNaoEntraNemComoTNemComoM(t *testing.T) {
 		m := linha("m", "B", KindIncome, 100_00, 10, "pix recebido")
 		pontuacoes := proprias(tt, m)
 
-		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{tt}, []TransferCandidateRow{tt, m}, ativas, pontuacoes)
+		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{tt}, []TransferCandidateRow{tt, m}, ativas, nil, pontuacoes)
 		require.NoError(t, errPareamento)
 		invariantesDoPlano(t, plano)
 		assert.Empty(t, plano.pares)
@@ -362,7 +362,7 @@ func TestQAPareamentoContaArquivadaNaoEntraNemComoTNemComoM(t *testing.T) {
 		m := linha("m", arquivada, KindIncome, 100_00, 10, "pix recebido")
 		pontuacoes := proprias(tt, m)
 
-		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{tt}, []TransferCandidateRow{tt, m}, ativas, pontuacoes)
+		plano, errPareamento := parearTransferencias(t.Context(), []TransferCandidateRow{tt}, []TransferCandidateRow{tt, m}, ativas, nil, pontuacoes)
 		require.NoError(t, errPareamento)
 		invariantesDoPlano(t, plano)
 		assert.Empty(t, plano.pares)
@@ -412,7 +412,7 @@ func TestQADefeitoLinhaPareadaTambemContadaComoSemPar(t *testing.T) {
 		"t2": {OwnerID: "A", Keyword: "nubank", Score: 100},
 	}
 
-	plano, errPareamento := parearTransferencias(t.Context(), linhas, linhas, ativas, pontuacoes)
+	plano, errPareamento := parearTransferencias(t.Context(), linhas, linhas, ativas, nil, pontuacoes)
 	require.NoError(t, errPareamento)
 
 	require.Equal(t, []parDeTransferencia{{outID: "t1", outAccountID: "A", inID: "t2", inAccountID: "C"}}, plano.pares)
@@ -491,7 +491,7 @@ func TestQAPareamentoRespeitaOCancelamentoDoContexto(t *testing.T) {
 
 	ctx, cancelar := context.WithCancel(t.Context())
 	cancelar()
-	_, err := parearTransferencias(ctx, linhas, linhas, ativas, pontuacoes)
+	_, err := parearTransferencias(ctx, linhas, linhas, ativas, nil, pontuacoes)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 }

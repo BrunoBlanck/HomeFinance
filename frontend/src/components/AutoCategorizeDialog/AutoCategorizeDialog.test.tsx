@@ -4,7 +4,6 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppRouter } from '@/app/router'
-import { fraseDoToast } from './AutoCategorizeDialog'
 
 const fetchMock = vi.fn()
 
@@ -464,13 +463,5 @@ describe('AutoCategorizeDialog', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
     expect(pedidosDeCategorizar()).toHaveLength(1)
-  })
-})
-
-describe('fraseDoToast', () => {
-  it('flexiona pelo número real e trata o zero como notícia, não como contagem', () => {
-    expect(fraseDoToast(0)).toBe('Nada foi categorizado — os lançamentos já tinham categoria.')
-    expect(fraseDoToast(1)).toBe('1 lançamento categorizado.')
-    expect(fraseDoToast(12)).toBe('12 lançamentos categorizados.')
   })
 })

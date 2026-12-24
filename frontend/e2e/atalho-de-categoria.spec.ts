@@ -270,8 +270,8 @@ test.describe('atalho de categorização em /lancamentos', () => {
     }
 
     await page.goto('/importar')
-    await page.getByLabel('Conta de destino').selectOption({ label: CONTA })
-    await page.getByLabel('Arquivo do extrato ou da fatura').setInputFiles({
+    await page.getByRole('combobox', { name: 'Conta', exact: true }).selectOption({ label: CONTA })
+    await page.getByLabel('Arquivo do extrato').setInputFiles({
       name: 'NU_maio.csv',
       mimeType: 'text/csv',
       buffer: extratoCSV(EXTRATO),

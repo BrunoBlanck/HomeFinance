@@ -85,6 +85,8 @@ function previa(over: Record<string, unknown> = {}) {
         matchScore: 100,
       },
     ],
+    cardPaymentsPaired: 0,
+    cardPayments: [],
     unpairedItems: [
       {
         id: 'u-1',
@@ -100,6 +102,18 @@ function previa(over: Record<string, unknown> = {}) {
     ],
     ...over,
   }
+}
+
+/** A saída da conta que quitou um cartão — o contrato não traz o cartão. */
+const PAGAMENTO = {
+  transactionId: 'pag-1',
+  occurredOn: '2026-09-07',
+  accountId: NUBANK,
+  accountName: 'Nubank',
+  amountCents: 285_982,
+  description: 'Pagamento de fatura',
+  matchedKeyword: 'pagamento de fatura',
+  matchScore: 92,
 }
 
 function jsonResponse(status: number, body: unknown) {
@@ -212,7 +226,9 @@ describe('DetectTransfersDialog', () => {
     const semPar = within(dialogo).getByRole('rowheader', {
       name: /Parecem transferência, mas não têm par · 1/,
     })
-    expect(semPar).toHaveTextContent('Importe o extrato da outra conta e reprocesse.')
+    expect(semPar).toHaveTextContent(
+      'Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.',
+    )
 
     // Data, de → para em PALAVRAS (na coluna e na segunda linha da descrição,
     // que só o CSS mostra abaixo de 40rem), descrição e valor neutro sem sinal.
@@ -288,6 +304,61 @@ describe('DetectTransfersDialog', () => {
     })
   })
 
+  // --------------------------------------- pagamento de fatura (spec 0011)
+
+  it('mês só com pagamentos de fatura PODE ser convertido', async () => {
+    // `paired` é 0: decidir só por ele deixaria este mês sem conversão possível.
+    const so = { paired: 0, unpaired: 0, items: [], unpairedItems: [] }
+    rotearApi(
+      padrao((corpo) =>
+        jsonResponse(
+          200,
+          previa({ ...so, cardPaymentsPaired: 1, cardPayments: corpo.dryRun ? [PAGAMENTO] : [] }),
+        ),
+      ),
+    )
+    renderTransferencias()
+
+    const dialogo = await abrirDialogo()
+    expect(await within(dialogo).findByRole('status')).toHaveTextContent(
+      '1 saída vira pagamento de fatura.',
+    )
+    expect(within(dialogo).queryByText(/Viram transferência/)).not.toBeInTheDocument()
+    const confirmar = within(dialogo).getByRole('button', { name: 'Converter 1 pagamento' })
+    expect(confirmar).not.toHaveAttribute('aria-disabled')
+    await userEvent.click(confirmar)
+
+    expect(await screen.findByText('1 pagamento de fatura reconhecido.')).toBeInTheDocument()
+    expect(pedidosDeReprocessar()[1]?.corpo).toEqual({ month: '2026-09', dryRun: false })
+  })
+
+  it('pagamentos formam um grupo próprio, entre os pares e os sem par', async () => {
+    rotearApi(
+      padrao(() => jsonResponse(200, previa({ cardPaymentsPaired: 1, cardPayments: [PAGAMENTO] }))),
+    )
+    renderTransferencias()
+
+    const dialogo = await abrirDialogo()
+    expect(await within(dialogo).findByRole('status')).toHaveTextContent(
+      '2 pares viram transferência e 1 saída vira pagamento de fatura; 1 lançamento fica como está.',
+    )
+    expect(
+      within(dialogo).getByRole('button', { name: 'Converter 2 pares e 1 pagamento' }),
+    ).toBeInTheDocument()
+
+    const grupos = within(dialogo)
+      .getAllByRole('rowheader')
+      .map((grupo) => grupo.textContent ?? '')
+    expect(grupos[0]).toMatch(/^Viram transferência · 2/)
+    expect(grupos[1]).toMatch(/^Viram pagamento de fatura · 1/)
+    expect(grupos[1]).toContain('Continuam em Despesas, com o mesmo valor.')
+    expect(grupos[2]).toMatch(/^Parecem transferência/)
+
+    // Só a perna da conta, com a direção em palavra e a proveniência.
+    expect(within(dialogo).getAllByText(/saiu de\s*Nubank/).length).toBeGreaterThan(0)
+    expect(within(dialogo).getByText('92% · «pagamento de fatura»')).toBeInTheDocument()
+  })
+
   it('zero na gravação vira "Nada mudou", não "0 transferências"', async () => {
     rotearApi(
       padrao((corpo) =>
@@ -302,7 +373,7 @@ describe('DetectTransfersDialog', () => {
     await userEvent.click(await within(dialogo).findByRole('button', { name: 'Converter 2 pares' }))
 
     expect(
-      await screen.findByText('Nada mudou — não havia par para reconhecer.'),
+      await screen.findByText('Nada mudou — não havia nada para reconhecer.'),
     ).toBeInTheDocument()
   })
 
@@ -316,7 +387,7 @@ describe('DetectTransfersDialog', () => {
 
     const dialogo = await abrirDialogo()
     expect(
-      await within(dialogo).findByText('Nenhum par para reconhecer em setembro de 2026.'),
+      await within(dialogo).findByText('Nada para reconhecer em setembro de 2026.'),
     ).toBeInTheDocument()
     expect(
       within(dialogo).getByText(/bate com as palavras-chave das suas contas/),
@@ -350,11 +421,11 @@ describe('DetectTransfersDialog', () => {
 
     const dialogo = await abrirDialogo()
     expect(
-      await within(dialogo).findByText('Nenhum par para reconhecer em setembro de 2026.'),
+      await within(dialogo).findByText('Nada para reconhecer em setembro de 2026.'),
     ).toBeInTheDocument()
     expect(
       within(dialogo).getByText(
-        '3 lançamentos parecem transferência, mas a outra perna não está gravada. Importe o extrato da outra conta e reprocesse.',
+        '3 lançamentos parecem transferência, mas a outra perna não está gravada. Importe o extrato da outra conta, ou a fatura do cartão, e reprocesse.',
       ),
     ).toBeInTheDocument()
 
@@ -546,20 +617,41 @@ describe('DetectTransfersDialog', () => {
 
 describe('fraseDoToast', () => {
   it('flexiona pelo número real e trata o zero como notícia, não como contagem', () => {
-    expect(fraseDoToast(0)).toBe('Nada mudou — não havia par para reconhecer.')
-    expect(fraseDoToast(1)).toBe('1 transferência reconhecida.')
-    expect(fraseDoToast(12)).toBe('12 transferências reconhecidas.')
+    expect(fraseDoToast({ paired: 0, cardPaymentsPaired: 0 })).toBe(
+      'Nada mudou — não havia nada para reconhecer.',
+    )
+    expect(fraseDoToast({ paired: 1, cardPaymentsPaired: 0 })).toBe('1 transferência reconhecida.')
+    expect(fraseDoToast({ paired: 12, cardPaymentsPaired: 0 })).toBe(
+      '12 transferências reconhecidas.',
+    )
   })
 })
 
 describe('fraseDoResumo', () => {
   it('flexiona os dois números e omite os sem par quando não há', () => {
-    expect(fraseDoResumo({ paired: 2, unpaired: 0 })).toBe('2 pares viram transferência.')
-    expect(fraseDoResumo({ paired: 1, unpaired: 1 })).toBe(
+    expect(fraseDoResumo({ cardPaymentsPaired: 0, paired: 2, unpaired: 0 })).toBe(
+      '2 pares viram transferência.',
+    )
+    expect(fraseDoResumo({ cardPaymentsPaired: 0, paired: 1, unpaired: 1 })).toBe(
       '1 par vira transferência; 1 lançamento fica como está.',
     )
-    expect(fraseDoResumo({ paired: 3, unpaired: 2 })).toBe(
+    expect(fraseDoResumo({ cardPaymentsPaired: 0, paired: 3, unpaired: 2 })).toBe(
       '3 pares viram transferência; 2 lançamentos ficam como estão.',
     )
   })
+})
+
+it('as frases somam transferências e pagamentos, com a concordância de cada caso', () => {
+  expect(fraseDoToast({ paired: 3, cardPaymentsPaired: 1 })).toBe(
+    '3 transferências e 1 pagamento de fatura reconhecidos.',
+  )
+  expect(fraseDoToast({ paired: 0, cardPaymentsPaired: 2 })).toBe(
+    '2 pagamentos de fatura reconhecidos.',
+  )
+  expect(fraseDoResumo({ paired: 3, cardPaymentsPaired: 1, unpaired: 2 })).toBe(
+    '3 pares viram transferência e 1 saída vira pagamento de fatura; 2 lançamentos ficam como estão.',
+  )
+  expect(fraseDoResumo({ paired: 0, cardPaymentsPaired: 2, unpaired: 0 })).toBe(
+    '2 saídas viram pagamento de fatura.',
+  )
 })

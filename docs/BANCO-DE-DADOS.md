@@ -1376,3 +1376,95 @@ conta. **Sob `-race` o tempo é ~52×** — o detector instrumenta a materializa
 —, e é mais uma razão para tempo **nunca** ser assertado. O que o teste asserta é a contagem de
 consultas (**1**), o orçamento de parâmetros (**≤ 5**), o teto de linhas, a soma dos centavos grupo a
 grupo e o isolamento entre duas casas povoadas com as **mesmas** descrições.
+
+## Schema v4 — sem mudança: movimentação separada do cartão (spec 0011)
+
+Nenhuma tabela, coluna ou índice novo: `models.go` não muda, e os testes de migração que afirmam a
+lista de DDL vazia passam, de banco vazio e de banco povoado. O lado de cada lançamento e o
+"pagamento de fatura" são **projeções de leitura**.
+
+Esta seção substitui, na emenda ao ADR-031(b) e ao ADR-032(b), as duas seções acima que põem
+`account_id` na chave de agrupamento do painel e do relatório. As consultas `SumMonthByKindAndAccount`
+e `SumByCategoryAndAccount` não existem mais.
+
+### As definições, num lugar só
+
+`gormstore/account_scope.go` é a única definição de lado no SQL.
+
+| Conceito | Predicado |
+|---|---|
+| Movimentação | `account_id IN (SELECT id FROM accounts WHERE household_id = ? AND kind <> 'credit_card')` |
+| Cartão | o mesmo, com `kind = 'credit_card'` |
+| Pagamento de fatura | dentro da movimentação: `kind = 'transfer_out' AND EXISTS (perna viva 'transfer_in' do mesmo grupo, da mesma casa, em conta de cartão)` |
+
+- `household_id` entra na consulta externa **e em cada subconsulta**.
+- `accounts` é lida sem filtro de `archived_at` nem de `deleted_at`: o histórico continua do lado dele.
+- Lançamento que aponta conta inexistente na casa **some dos dois lados** (falha fechada).
+- `List`, `Summary` e `ListUncategorized` exigem o escopo; vazio é `ErrMissingAccountScope`, antes do SQL.
+- A perna do cartão é buscada **sem** filtro de competência: ela costuma cair no mês da fatura seguinte.
+
+### `Summary`: tabela derivada
+
+O pagamento é uma linha própria do resumo, e o que o distingue é uma subconsulta. Ela não pode ir
+dentro de `SUM` (o SQL Server recusa) nem no `GROUP BY` (`gorm.DB.Group` não aceita bind). A consulta
+interna calcula `flow` por linha e a externa agrupa por ele: `Table("(?) AS linhas", interna)`, sem
+`Raw` e sem texto montado. Painel e relatório não precisam disso: o `WHERE` deles só deixa passar
+`transfer_out` que seja pagamento, então `GROUP BY kind` já o separa. No relatório o `kind` vai na
+chave, porque pagamento e despesa sem categoria têm ambos `category_id` nulo.
+
+### `EXISTS`, e não `transfer_group_id IN (...)` — medido
+
+A spec previa `IN (SELECT transfer_group_id ...)`. Essa forma monta, a cada consulta, a lista dos
+grupos de **toda a história da casa**: o custo do mês cresce com os anos de uso. O `EXISTS`
+correlacionado faz uma busca por perna do mês em `ix_transactions_group (household_id=? AND
+transfer_group_id=?)`.
+
+SQLite, sem `-race`, mediana de 15 execuções, 60 meses de história, 10 contas (3 cartões).
+"Atual" é o SQL anterior a esta mudança. As colunas `IN` e `EXISTS` vêm de execuções diferentes do
+mesmo medidor; a coluna "atual" é da execução do `EXISTS`.
+
+| Consulta | 12 mil linhas: atual | `IN` | `EXISTS` | 42 mil linhas: atual | `IN` | `EXISTS` |
+|---|---|---|---|---|---|---|
+| Resumo, sem marcadas | — | 3,5 ms | 0,5 ms | — | 13,5 ms | 1,0 ms |
+| Resumo, 200 marcadas | 1,0 ms | 4,1 ms | 1,0 ms | 1,0 ms | 15,3 ms | 1,0 ms |
+| Painel | < 0,5 ms | 3,6 ms | < 0,5 ms | 1,0 ms | 13,6 ms | 1,0 ms |
+| Lista do mês | 8,0 ms | 10,5 ms | 9,0 ms | 19,8 ms | 31,5 ms | 22,6 ms |
+| Lista, `expense` | 7,5 ms | 14,2 ms | 9,6 ms | 18,9 ms | 51,5 ms | 22,9 ms |
+| Lista, `card_payment` | não existia | 21,1 ms | 18,6 ms | não existia | 66,5 ms | 44,7 ms |
+| Lista do cartão | não existia | 7,0 ms | 9,1 ms | não existia | 27,1 ms | 23,7 ms |
+| Transferências | 11,5 ms | 17,3 ms | 14,5 ms | 39,1 ms | 85,7 ms | 57,3 ms |
+| Relatório | 19,1 ms | 19,9 ms | 22,5 ms | 164,6 ms | 241,4 ms | 178,5 ms |
+| Relatório do cartão | não existia | 16,5 ms | 22,3 ms | não existia | 226,6 ms | 167,9 ms |
+
+- **Resumo e painel** entram por `ix_transactions_competence`, como antes.
+- **As listas e as transferências varrem a casa por data** (`ix_transactions_occurred (household_id=?)`),
+  e o **relatório** usa `ix_transactions_category (household_id=?)`. É o plano que já tinham; esta
+  mudança não o piora nem o corrige. `card_payment` é a mais cara das listas porque casa poucas linhas
+  e o `LIMIT` não interrompe a varredura. Um índice para isso seria DDL e está fora desta entrega.
+
+`TestPagamentoDeFaturaBuscaPeloGrupoDaLinha` trava o plano do resumo no SQLite.
+
+### Orçamento de parâmetros — medido
+
+| Consulta | Parâmetros |
+|---|---|
+| `Summary`, pior caso (200 no filtro de categoria, 200 marcadas, conta) | **611** |
+| Painel, 200 marcadas | 411 |
+| `List`, `expense`, 200 marcadas, conta e cursor | 219 |
+| `GroupByDescription`, 3 meses | 6 |
+
+Todos abaixo de 999, e nenhum cresce com o número de contas.
+
+### O que continua lendo os dois lados
+
+Deduplicação, pareamento, saldo (`SumByAccount*`), `SumByStatement`, `ExistsBy*` e `ByID`. A detecção
+de transferências também lê os dois, menos a `expense` de cartão. Antes só ficava de fora a que tinha
+`statement_id`, e só no `SELECT`; a lançada à mão podia virar `transfer_out`. Agora as duas condições
+estão nas leituras **e** no `UPDATE` de conversão.
+
+### Portabilidade
+
+`IN`, `EXISTS`, `CASE` e tabela derivada com alias são ANSI, sem função de data e sem variante por
+dialeto. A projeção é `transactions.*`, e não `*`, porque o MySQL recusa o asterisco nu ao lado de
+outra coluna. **Executado só em SQLite.** PostgreSQL, MySQL e SQL Server: **não executado** — planos e
+tempos desta seção não valem para eles.

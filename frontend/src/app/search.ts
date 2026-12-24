@@ -23,7 +23,7 @@ export type BuscaDoApp = {
    *  400 nos dois casos, e uma URL editada à mão não pode virar tela de erro
    *  quando pode virar a lista inteira. */
   contraparte?: string
-  /** Filtro "só os sem categoria" de `/lancamentos`.
+  /** Filtro "só os sem categoria" de `/lancamentos` e de `/cartao/compras`.
    *
    *  É `1` numérico, e não `'1'`, porque o roteador interpreta o valor da busca
    *  como JSON: `?semCategoria=1` chega aqui como número. Tipar como string
@@ -31,8 +31,8 @@ export type BuscaDoApp = {
    *  sair como `?semCategoria=%221%22`. Só o `1` liga o filtro — `0`, `true` e
    *  qualquer outra coisa somem. */
   semCategoria?: 1
-  /** Filtro por CATEGORIA de `/lancamentos` — o atalho "Ver lançamentos" do
-   *  relatório por categoria.
+  /** Filtro por CATEGORIA de `/lancamentos` e de `/cartao/compras` — o destino
+   *  dos atalhos de cada relatório por categoria.
    *
    *  UUID, como `conta`. Um grupo traz as subcategorias dele junto (quem
    *  expande é o servidor, ver `categoryId` no contrato): é o mesmo conjunto
@@ -42,23 +42,24 @@ export type BuscaDoApp = {
    *  Não convive com `semCategoria`: "só os sem categoria" DENTRO de uma
    *  categoria é conjunto vazio por construção. A categoria vence, pelo mesmo
    *  motivo que `contraparte` morre sem `conta` — a combinação impossível
-   *  some nas DUAS pontas em vez de virar uma lista vazia sem saída. */
+   *  some nas DUAS pontas em vez de virar uma lista vazia sem saída.
+   *
+   *  Também não convive com `tipo=pagamentos-de-fatura`, pelo mesmo motivo:
+   *  pagamento não tem categoria (spec 0011). Ali é o tipo que vence. */
   categoria?: string
   /** Natureza do relatório por categoria (`/relatorios/categorias`).
    *
-   *  Allowlist de quatro palavras em pt-BR — a URL é interface. Ausente ou
-   *  fora da lista, a tela cai em despesas: um `?natureza=tudo` colado no chat
-   *  abre o relatório de gastos, não uma tela de erro. Despesas é o padrão e a
-   *  URL canônica não escreve a chave.
+   *  Allowlist de duas palavras em pt-BR — a URL é interface. Ausente ou fora
+   *  da lista, a tela cai em despesas: um `?natureza=tudo` colado no chat abre
+   *  o relatório de gastos, não uma tela de erro. Despesas é o padrão e a URL
+   *  canônica não escreve a chave.
    *
-   *  `despesas-credito` e `despesas-debito` NÃO são naturezas da API — são
-   *  recortes de conta da mesma natureza `expense` (ADR-032). A tradução da
-   *  palavra para o par `{kind, accountGroup}` da API é da tela, nunca da URL:
-   *  `?natureza=credit` é o erro de quem copia o parâmetro errado, e some. */
+   *  `despesas-credito` e `despesas-debito` já existiram e **somem** (spec
+   *  0011): o cartão tem relatório próprio, em `/cartao`. */
   natureza?: Natureza
   /** Filtro de TIPO de `/lancamentos` (spec 0004 §1.6, emenda E2d).
    *
-   *  Allowlist de quatro palavras em pt-BR, como `natureza` — a URL é
+   *  Allowlist de cinco palavras em pt-BR, como `natureza` — a URL é
    *  interface. "Tudo" é a **ausência** da chave: `?tipo=tudo` não existe, e a
    *  URL canônica não escreve o padrão. Fora da lista, a chave some e a tela
    *  abre em Tudo — inclusive quando o valor é o da API (`?tipo=expense`), que
@@ -97,20 +98,15 @@ export function tamanhoDaJanelaValido(valor: unknown): TamanhoDaJanela | undefin
     : undefined
 }
 
-/** As quatro opções do filtro de natureza, na ordem em que a tela as oferece. */
-export type Natureza = 'despesas' | 'despesas-credito' | 'despesas-debito' | 'receitas'
+/** As duas opções do filtro de natureza, na ordem em que a tela as oferece. */
+export type Natureza = 'despesas' | 'receitas'
 
 /** Exportada porque é a ORDEM do `<select>`: a tela monta as opções daqui, e
  *  uma lista escrita de novo lá seria a cópia que diverge. */
-export const NATUREZAS: readonly Natureza[] = [
-  'despesas',
-  'despesas-credito',
-  'despesas-debito',
-  'receitas',
-]
+export const NATUREZAS: readonly Natureza[] = ['despesas', 'receitas']
 
 /** A allowlist, do lado de fora: `undefined` para tudo o que não for uma das
- *  quatro palavras — inclusive caixa diferente, espaço sobrando e array
+ *  duas palavras — inclusive caixa diferente, espaço sobrando e array
  *  (`?natureza=a&natureza=b` chega como array e some inteiro).
  *
  *  Exportada pelo mesmo motivo de `tipoValido`: o `<select>` da tela valida o
@@ -121,18 +117,27 @@ export function naturezaValida(valor: unknown): Natureza | undefined {
     : undefined
 }
 
-/** As quatro opções do filtro de tipo, na ordem em que a tela as oferece. */
-export type TipoDeLancamento = 'receitas' | 'despesas' | 'transferencias' | 'investimentos'
+/** As cinco opções do filtro de tipo, na ordem em que a tela as oferece.
+ *
+ *  `pagamentos-de-fatura` vem logo depois de `despesas` porque está contido
+ *  nela: a mesma linha aparece nos dois filtros (spec 0011). */
+export type TipoDeLancamento =
+  | 'receitas'
+  | 'despesas'
+  | 'pagamentos-de-fatura'
+  | 'transferencias'
+  | 'investimentos'
 
 const TIPOS: readonly TipoDeLancamento[] = [
   'receitas',
   'despesas',
+  'pagamentos-de-fatura',
   'transferencias',
   'investimentos',
 ]
 
 /** A allowlist, do lado de fora: `undefined` para tudo o que não for uma das
- *  quatro palavras.
+ *  cinco palavras.
  *
  *  Exportada porque o `<select>` da tela precisa da MESMA lista — um segundo
  *  `includes` escrito na tela seria a cópia que diverge, e é dela que sai o
@@ -145,14 +150,22 @@ export function tipoValido(valor: unknown): TipoDeLancamento | undefined {
 
 /** `false` nos tipos em que "só os sem categoria" não tem resultado possível.
  *
- *  Transferência não tem categoria por desenho (ADR-016) e investimento **é**
- *  definido pela categoria (ADR-029d): nos dois casos a contagem de pendência é
+ *  Transferência e pagamento de fatura não têm categoria por desenho (ADR-016,
+ *  spec 0011) e investimento **é** definido pela categoria (ADR-029d): nos três
+ *  casos a contagem de pendência é
  *  0 por construção, e a combinação viraria uma lista vazia sem saída para
  *  quem chega por link colado. Mesma mecânica que descarta `contraparte` sem
  *  `conta` — e vale nas DUAS pontas (`validarBusca` e `aplicarNaBusca`), senão
  *  a tela escreveria na URL o que a leitura seguinte descartaria. */
 function aceitaSemCategoria(tipo: TipoDeLancamento | undefined): boolean {
-  return tipo !== 'transferencias' && tipo !== 'investimentos'
+  return tipo !== 'transferencias' && tipo !== 'investimentos' && tipo !== 'pagamentos-de-fatura'
+}
+
+/** `false` no pagamento de fatura, que nunca tem categoria: `?categoria=` com
+ *  ele é lista vazia por construção, e o tipo vence (spec 0011). Vale nas duas
+ *  pontas, como `aceitaSemCategoria`. */
+function aceitaCategoria(tipo: TipoDeLancamento | undefined): boolean {
+  return tipo !== 'pagamentos-de-fatura'
 }
 
 /** O único portão. Tudo o que não for reconhecido é descartado em silêncio. */
@@ -175,7 +188,9 @@ export function validarBusca(entrada: Record<string, unknown>): BuscaDoApp {
   if (typeof conta === 'string' && uuidValido(conta)) busca.conta = conta
 
   const categoria = entrada.categoria
-  if (typeof categoria === 'string' && uuidValido(categoria)) busca.categoria = categoria
+  if (typeof categoria === 'string' && uuidValido(categoria) && aceitaCategoria(busca.tipo)) {
+    busca.categoria = categoria
+  }
 
   const contraparte = entrada.contraparte
   if (
@@ -233,8 +248,10 @@ export function aplicarNaBusca(anterior: BuscaDoApp, mudanca: MudancaDeBusca): B
   ) {
     proxima.contraparte = bruta.contraparte
   }
-  if (bruta.categoria !== undefined) proxima.categoria = bruta.categoria
   if (bruta.tipo !== undefined) proxima.tipo = bruta.tipo
+  if (bruta.categoria !== undefined && aceitaCategoria(proxima.tipo)) {
+    proxima.categoria = bruta.categoria
+  }
   // O mesmo descarte da validação, do outro lado do portão: trocar o tipo para
   // transferências com o filtro de pendência ligado desliga o filtro, em vez de
   // gerar uma URL que a próxima leitura limparia. A categoria desliga pelo

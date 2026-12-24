@@ -13,6 +13,8 @@ const NUBANK = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d55'
 const C6 = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d66'
 const CARTEIRA = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d77'
 
+const CARTAO = '0199a0f1-7c3e-7a2b-9f41-2f6f1c9a8d88'
+
 const SESSAO = {
   user: {
     id: '11111111-1111-4111-8111-111111111111',
@@ -51,6 +53,7 @@ const CONTAS = {
     conta(NUBANK, 'Nubank', 'nubank'),
     conta(C6, 'C6', 'c6'),
     conta(CARTEIRA, 'Carteira', 'other'),
+    { ...conta(CARTAO, 'Cartão Ultravioleta', 'nubank'), kind: 'credit_card' },
   ],
   totalBalanceCents: 0,
 }
@@ -120,7 +123,15 @@ function jsonResponse(status: number, body: unknown) {
 /** A prévia do reprocessamento, vazia: o que interessa a esta tela é que o
  *  botão abre o diálogo e o pedido sai com `dryRun: true` — o diálogo em si é
  *  testado em `DetectTransfersDialog.test.tsx`. */
-const PREVIA_VAZIA = { month: '2026-09', paired: 0, unpaired: 0, items: [], unpairedItems: [] }
+const PREVIA_VAZIA = {
+  month: '2026-09',
+  paired: 0,
+  unpaired: 0,
+  items: [],
+  unpairedItems: [],
+  cardPaymentsPaired: 0,
+  cardPayments: [],
+}
 
 type Chamada = { metodo: string; url: URL; corpo: unknown }
 const chamadas: Chamada[] = []
@@ -413,6 +424,34 @@ describe('TransfersScreen', () => {
     })
   })
 
+  it('nenhum dos dois seletores oferece cartão (spec 0011)', async () => {
+    rotearApi(padrao(LISTA))
+    renderTransferencias(`/transferencias?mes=2026-09&conta=${NUBANK}`)
+
+    const outra = await screen.findByLabelText('Outra conta')
+    expect(await within(outra).findByRole('option', { name: 'C6' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Cartão Ultravioleta' })).not.toBeInTheDocument()
+  })
+
+  it('conta que o servidor não reconhece tem SAÍDA, não "Tentar de novo"', async () => {
+    // Link antigo com a conta de um cartão: 404, e repetir daria outro 404.
+    rotearApi((metodo, url) =>
+      url.pathname.endsWith('/transfers') && url.searchParams.has('accountId')
+        ? jsonResponse(404, { error: { code: 'NOT_FOUND', message: '' } })
+        : padrao(LISTA)(metodo, url),
+    )
+    const router = renderTransferencias(`/transferencias?mes=2026-09&conta=${CARTAO}`)
+
+    expect(await screen.findByText('Não encontramos esta conta.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Tentar de novo' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Mostrar todas as contas' }))
+
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ mes: '2026-09' })
+    })
+    expect(await screen.findByText('Devolução')).toBeInTheDocument()
+  })
+
   it('o botão do estado vazio também abre o diálogo', async () => {
     rotearApi(padrao(VAZIA))
     renderTransferencias()
@@ -426,7 +465,7 @@ describe('TransfersScreen', () => {
     ).toBeInTheDocument()
     // Prévia vazia: o diálogo diz que não há par e explica o que fazer.
     expect(
-      await within(dialogo).findByText('Nenhum par para reconhecer em setembro de 2026.'),
+      await within(dialogo).findByText('Nada para reconhecer em setembro de 2026.'),
     ).toBeInTheDocument()
   })
 
